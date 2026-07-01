@@ -1,0 +1,38 @@
+# Core ML
+xgboost>=2.0.0
+optuna>=3.5.0
+scikit-learn>=1.4.0
+torch>=2.2.0
+shap>=0.44.0
+
+# Synthetic data
+sdv>=1.12.0
+ctgan>=0.9.0
+
+# Data
+pandas>=2.1.0
+numpy>=1.26.0
+pyarrow>=14.0.0
+scipy>=1.12.0
+
+# Graph
+networkx>=3.2.0
+
+# Serving / infra
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+kafka-python>=2.0.2
+redis>=5.0.0
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.0
+
+# MLOps / monitoring
+mlflow>=2.11.0
+evidently>=0.4.22
+
+# Utilities
+pydantic>=2.6.0
+pyyaml>=6.0.1
+loguru>=0.7.2
+joblib>=1.3.2
+tqdm>=4.66.0

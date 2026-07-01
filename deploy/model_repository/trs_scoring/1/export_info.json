@@ -1,0 +1,4 @@
+{
+  "xgb_output_mode": "sklearn",
+  "n_features": 41
+}

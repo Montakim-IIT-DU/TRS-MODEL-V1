@@ -1,0 +1,1650 @@
+================================================================================
+  TRS — TRANSACTION RISK SCORING MODEL
+  Complete Cell-by-Cell Execution Guide
+  Google Colab Notebook: TRS_Full_Colab.ipynb
+================================================================================
+  File: TRS_Full_Colab_Explained.txt
+  Project: Anti-Money Laundering (AML) Transaction Risk Scoring
+  Pipeline: 8 Stages · XGBoost · Autoencoder · Rule Engine · Ensemble
+================================================================================
+
+
+TABLE OF CONTENTS
+─────────────────────────────────────────────────────────────────────────────
+  PART 0 : What is TRS? (Big Picture)
+  PART 1 : Setup (Cells 1–4)
+  PART 2 : Data Pipeline (Cells 5–8, Stages 0–2)
+  PART 3 : Model Training (Cells 9–12, Stages 3–6)
+  PART 4 : Ensemble & Evaluation (Cells 13–17, Stage 7)
+  PART 5 : Live Scoring (Cells 18–21)
+  PART 6 : Full Execution Timeline
+  PART 7 : Output Reference — What Each Cell Prints
+  PART 8 : Toggles & Configuration Cheat-Sheet
+─────────────────────────────────────────────────────────────────────────────
+
+
+================================================================================
+PART 0 — WHAT IS TRS? (BIG PICTURE)
+================================================================================
+
+TRS stands for Transaction Risk Scoring. It is an AML (Anti-Money Laundering)
+system used to flag suspicious financial transactions in real time.
+
+When a bank processes a payment, TRS:
+  1. Takes the raw transaction details (amount, sender, receiver, payment type, etc.)
+  2. Builds 41 numerical risk features from those details
+  3. Passes those features through 3 independent scoring models:
+       - XGBoost classifier  (gradient boosted decision tree)
+       - Autoencoder         (deep learning anomaly detector)
+       - Rule engine         (Bangladesh Bank AML compliance rules)
+  4. Combines the 3 scores using calibrated weights
+  5. Produces a final TRS Score from 0 to 100
+  6. Assigns a Risk Band:
+       - LOW      (0 – 30)  : Normal transaction, no action needed
+       - MEDIUM   (31 – 55) : Flag for analyst review
+       - HIGH     (56 – 75) : Escalate to senior analyst
+       - CRITICAL (76 – 100): Block transaction, file SAR report
+
+The dataset used for training:
+  - Source  : IBM Synthetic AML Dataset (publicly available)
+  - Rows    : ~1,048,575 transactions (approx 1 million)
+  - Columns : Time, Date, Sender_account, Receiver_account, Amount,
+              Payment_currency, Received_currency, Sender_bank_location,
+              Receiver_bank_location, Payment_type, Is_laundering,
+              Laundering_type
+  - Fraud rate : ~0.09% (only ~940 suspicious out of 1 million)
+
+The extreme imbalance (0.09% fraud) is the central challenge.
+The system uses scale_pos_weight in XGBoost and optional CTGAN synthetic
+data generation to handle this class imbalance.
+
+
+================================================================================
+PART 1 — SETUP  (Cells 1 through 4)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────
+CELL 1 — Title / Overview (Markdown Cell)
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Markdown (not executable code — just displays formatted text)
+
+WHAT IT SHOWS:
+  A table listing all 8 pipeline stages with their corresponding source files:
+    Stage 0 → csv_adapter.py      (converts CSV to internal format)
+    Stage 1 → data/loader.py      (loads and validates data)
+    Stage 2 → data/splitter.py    (splits 70/15/15 by time + scaling)
+    Stage 3 → data/synthetic.py   (CTGAN synthetic fraud generation)
+    Stage 4 → features/engineer.py (builds 41 AML features)
+    Stage 5 → models/xgboost_model.py (XGBoost + Optuna tuning)
+    Stage 6 → models/autoencoder.py   (PyTorch anomaly detector)
+    Stage 7 → ensemble/scorer.py      (combines all 3 scores)
+    Scoring → serving/score_transaction.py (live inference)
+
+EXECUTION:
+  No code runs. This cell just renders as formatted text in Colab.
+  Read this to understand the overall structure before running anything.
+
+KEY INSTRUCTION IN CELL 1:
+  "Before running: zip your TRS MODEL folder → upload to Google Drive
+  as TRS_MODEL.zip"
+  This MUST be done before running Cell 2.
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 2 — Mount Google Drive & Unzip Project
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Step 1 → Mounts your Google Drive inside Colab at /content/drive
+  Step 2 → Finds TRS_MODEL.zip in your Drive
+  Step 3 → Extracts the zip to /content/trs/
+  Step 4 → Finds the actual project root (handles nested folder from Windows zip)
+  Step 5 → Changes the working directory to the project root
+  Step 6 → Adds the project root to Python's module search path (sys.path)
+
+CODE BREAKDOWN:
+
+  from google.colab import drive
+  drive.mount('/content/drive')
+  ↳ This opens a popup asking you to authorize Colab to access your Drive.
+    After authorization, your Drive appears as /content/drive/MyDrive/
+    All files in your Drive are accessible through this path.
+
+  ZIP_PATH = '/content/drive/MyDrive/TRS_MODEL.zip'
+  ↳ This is where Colab looks for your zip file.
+    If you named it differently or put it in a subfolder, change this line.
+
+  if not glob.glob(f'{EXTRACT_TO}/**/src', recursive=True):
+  ↳ Checks if the project was already extracted (avoids re-extracting every run).
+    glob.glob searches recursively for any directory named "src".
+    If found, skip. If not found, extract the zip.
+
+  with zipfile.ZipFile(ZIP_PATH, 'r') as z:
+      z.extractall(EXTRACT_TO)
+  ↳ Extracts all files from the zip into /content/trs/
+    When Windows creates a zip from "TRS MODEL" folder, the zip contains
+    an inner folder called "TRS MODEL". So after extraction you get:
+       /content/trs/TRS MODEL/src/
+       /content/trs/TRS MODEL/models/
+       etc.
+
+  src_dirs = glob.glob(f'{EXTRACT_TO}/**/src', recursive=True)
+  PROJECT_ROOT = os.path.dirname(src_dirs[0]) if src_dirs else EXTRACT_TO
+  ↳ Finds the /src directory anywhere inside the extracted folder.
+    Then takes its parent as PROJECT_ROOT.
+    This handles both:
+      - Zip with nested folder: /content/trs/TRS MODEL/ → PROJECT_ROOT
+      - Zip without nesting   : /content/trs/           → PROJECT_ROOT
+
+  os.chdir(PROJECT_ROOT)
+  ↳ Changes the working directory so all relative file paths in config.yaml
+    (like "data/raw", "models/") resolve correctly from the project root.
+
+  sys.path.insert(0, PROJECT_ROOT)
+  ↳ Tells Python to look in the project root when importing modules.
+    Without this, "from src.data.loader import DataLoader" would fail.
+
+EXPECTED OUTPUT:
+  Mounted at /content/drive
+  Extracting /content/drive/MyDrive/TRS_MODEL.zip ...
+  Extraction complete.
+  Project root : /content/trs/TRS MODEL
+  Contents     : ['api', 'config.yaml', 'data', 'models', 'src', 'training', ...]
+
+IF IT FAILS:
+  - "FileNotFoundError: TRS_MODEL.zip" → Check the zip is in My Drive root,
+    not inside a subfolder. Update ZIP_PATH if needed.
+  - "No module named src" in later cells → The project root was not found.
+    Run Cell 2 again or manually set:
+    PROJECT_ROOT = '/content/trs/TRS MODEL'  (adjust to match your zip structure)
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 3 — Install Dependencies
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Installs all Python packages the TRS project needs.
+  Has one toggle: INSTALL_SDV for enabling CTGAN.
+
+CODE BREAKDOWN:
+
+  INSTALL_SDV = False   # @param {type:"boolean"}
+  ↳ This becomes a checkbox in Colab's UI.
+    False  → install only the base packages (~2 minutes)
+    True   → also install sdv (Synthetic Data Vault library for CTGAN)
+              sdv is a large package (~500 MB), takes ~10 minutes to install.
+              Only needed if you want Stage 3 (CTGAN) to run.
+
+  base = ['xgboost', 'optuna', 'scikit-learn', 'torch', 'shap',
+          'plotly', 'ipywidgets', 'mlflow', 'loguru', 'joblib',
+          'pyarrow', 'scipy', 'fastapi', 'uvicorn', 'pydantic']
+  ↳ Every library the TRS pipeline uses:
+      xgboost     → gradient boosted tree classifier
+      optuna      → Bayesian hyperparameter search (TPE algorithm)
+      scikit-learn → metrics, preprocessing (StandardScaler), evaluation
+      torch        → PyTorch, used by the Autoencoder neural network
+      shap         → SHapley Additive exPlanations for XGBoost interpretability
+      plotly       → interactive charts (ROC curves, gauge charts, SHAP plots)
+      ipywidgets   → interactive UI widgets (sliders, dropdowns, buttons)
+      mlflow       → experiment tracking, logs metrics and parameters
+      loguru       → better logging (used throughout the project)
+      joblib       → save/load Python objects (models, scalers) to disk
+      pyarrow      → Parquet file reading/writing (fast columnar storage)
+      scipy        → scientific computing, used for ensemble weight optimization
+      fastapi      → web framework for the REST API (not used in training)
+      uvicorn      → ASGI web server for FastAPI
+      pydantic     → data validation for API request/response schemas
+
+  subprocess.run([sys.executable, '-m', 'pip', 'install', '-q'] + base)
+  ↳ Runs: python -m pip install -q <package1> <package2> ...
+    The -q flag suppresses most output (quiet install).
+
+EXPECTED OUTPUT:
+  Installing base packages...
+  ✅ All dependencies installed
+
+NOTE:
+  Colab already has many packages pre-installed (numpy, pandas, sklearn).
+  pip install skips packages that are already up to date.
+  If you see version warnings, they are safe to ignore.
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 4 — Import Project Modules & Configure Paths
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  1. Loads config.yaml (the central configuration file for the project)
+  2. Converts all relative paths to absolute paths (needed in Colab)
+  3. Creates the output directories if they don't exist
+  4. Configures MLflow tracking
+  5. Imports all project source modules
+
+CODE BREAKDOWN:
+
+  with open('config.yaml') as f:
+      cfg = yaml.safe_load(f)
+  ↳ config.yaml contains all settings:
+      - Data split ratios (70/15/15)
+      - XGBoost hyperparameter search space
+      - Autoencoder architecture settings
+      - CTGAN parameters
+      - File paths for input/output
+      - Serving timeout thresholds
+    This dict (cfg) is passed to every module throughout the pipeline.
+
+  ROOT = Path(os.getcwd())
+  for key in ['raw_dir', 'processed_dir', 'models_dir', 'synthetic_dir']:
+      cfg['paths'][key] = str(ROOT / cfg['paths'][key])
+  ↳ config.yaml uses relative paths like "data/raw", "models".
+    In Colab, relative paths resolve from the current working directory.
+    Since we set os.chdir(PROJECT_ROOT) in Cell 2, this works correctly.
+    But to be safe, we convert them to absolute paths like:
+      /content/trs/TRS MODEL/data/raw
+      /content/trs/TRS MODEL/models
+
+  MLF_URI = f'sqlite:///{ROOT}/mlruns.db'
+  mlflow.set_tracking_uri(MLF_URI)
+  ↳ MLflow stores experiment data in a SQLite database file.
+    sqlite:///path means: file-based SQLite at that path.
+    The original config.yaml already has sqlite:///mlruns.db but we make
+    it absolute to ensure it goes to the right location in Colab.
+
+  for key in ['raw_dir', 'processed_dir', 'models_dir', 'synthetic_dir']:
+      Path(cfg['paths'][key]).mkdir(parents=True, exist_ok=True)
+  ↳ Creates directories if they don't exist:
+      data/raw/      → where the converted Parquet will be stored
+      data/processed/ → where train/val/test splits are saved
+      models/        → where all trained models are saved
+      data/synthetic/ → where CTGAN synthetic data is saved
+    parents=True means it creates intermediate directories too.
+    exist_ok=True means it won't fail if the directory already exists.
+
+  from src.data.csv_adapter    import save_as_parquet, load_and_adapt
+  from src.data.loader         import DataLoader
+  from src.data.splitter       import TemporalSplitter, FEATURE_COLS, CONTINUOUS_COLS
+  from src.features.engineer   import FeatureEngineer, get_feature_matrix, FEATURE_COLS_ORDERED
+  from src.models.xgboost_model import XGBoostTRSModel
+  from src.models.autoencoder  import AutoencoderAnomalyDetector
+  from src.ensemble.scorer     import EnsembleScorer
+  from src.rules.engine        import RuleEngine
+  ↳ These imports load all the project's source code.
+    Each module is in a .py file under src/.
+    Because we added PROJECT_ROOT to sys.path, Python can find them.
+    If any import fails, it means either:
+      - Cell 2 didn't set sys.path correctly, or
+      - A required package was not installed in Cell 3.
+
+EXPECTED OUTPUT:
+  All project modules imported successfully.
+    models_dir   : /content/trs/TRS MODEL/models
+    processed_dir: /content/trs/TRS MODEL/data/processed
+    MLflow URI   : sqlite:////content/trs/TRS MODEL/mlruns.db
+    Feature cols : 41 features
+
+
+================================================================================
+PART 2 — DATA PIPELINE  (Cells 5–8)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────
+CELL 5 — Provide Dataset.csv Path
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Tells the notebook where to find Dataset.csv.
+  This is not a training step — it just sets the CSV_PATH variable.
+
+CODE BREAKDOWN:
+
+  CSV_PATH = '/content/drive/MyDrive/Dataset.csv'
+  ↳ Since Drive is already mounted (Cell 2), any file in Drive can be
+    accessed directly without uploading again.
+    If you put Dataset.csv in a subfolder on Drive, update this path.
+    Example: '/content/drive/MyDrive/AML/Dataset.csv'
+
+  # Option B (manual upload):
+  # from google.colab import files as colab_files
+  # uploaded = colab_files.upload()
+  # CSV_PATH = list(uploaded.keys())[0]
+  ↳ This alternative opens a file picker to upload from your computer.
+    NOT recommended for a 100MB+ file — use Google Drive (Option A).
+
+  if not os.path.exists(CSV_PATH):
+      raise FileNotFoundError(...)
+  ↳ Checks the file exists before proceeding.
+    If it raises FileNotFoundError, update CSV_PATH to the correct location.
+
+EXPECTED OUTPUT:
+  Dataset.csv found: /content/drive/MyDrive/Dataset.csv  (xx.x MB)
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 6 — Stage 0: CSV → Parquet Conversion
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/data/csv_adapter.py
+
+WHAT IT DOES:
+  Reads Dataset.csv (IBM format) and converts it to the internal TRS Parquet
+  format that all downstream stages expect.
+
+WHY IS CONVERSION NEEDED?
+  Dataset.csv uses column names from the IBM dataset:
+    Time, Date, Sender_account, Receiver_account, Amount, Payment_currency,
+    Received_currency, Sender_bank_location, Receiver_bank_location,
+    Payment_type, Is_laundering, Laundering_type
+
+  TRS internally uses different names:
+    timestamp, customer_id, counterparty_id, txn_amount, txn_type, label,
+    is_international, counterparty_country_risk, is_sanctioned, etc.
+
+CODE BREAKDOWN:
+
+  with mlflow.start_run(run_name='trs_full_colab') as run:
+      RUN_ID = run.info.run_id
+  ↳ Opens an MLflow experiment run.
+    Everything logged after this (metrics, params, artifacts) is stored
+    in mlruns.db under this run ID.
+    All subsequent cells log to this same run.
+
+  save_as_parquet(CSV_PATH, PARQUET_OUT)
+  ↳ This function in csv_adapter.py does the following:
+    1. Reads Dataset.csv with pandas (low_memory=False to avoid mixed types)
+    2. Parses the timestamp:
+         Date column uses US format: MM/DD/YYYY (e.g., 10/13/2022)
+         Time column uses HH:MM:SS (e.g., 14:30:00)
+         Combined: pd.to_datetime(Date + " " + Time, format="%m/%d/%Y %H:%M:%S")
+         IMPORTANT: dayfirst=True was NOT used because some dates like
+         "10/13/2022" have day > 12, which would cause half the data to fail.
+    3. Maps columns:
+         Date + Time → timestamp
+         Sender_account → customer_id
+         Receiver_account → counterparty_id
+         Amount → txn_amount
+         Payment_type → txn_type (normalized: "ACH" → "ach", etc.)
+         Is_laundering → label (1=suspicious, 0=normal)
+         Sender_bank_location vs Receiver_bank_location → is_international
+         Receiver_bank_location → counterparty_country_risk (via risk map)
+    4. Adds derived fields:
+         is_sanctioned = 0 (no sanctioned list in this dataset)
+         is_pep        = 0 (no PEP data in this dataset)
+         crs_score     = same as counterparty_country_risk
+         band_encoded  = 0 (default)
+    5. Saves as Parquet to data/raw/transactions_labelled.parquet
+
+COUNTRY RISK MAP (18 countries, used by csv_adapter.py):
+  UK, USA, Japan, Germany, France       → 0.15 - 0.20 (LOW risk)
+  Netherlands, Austria, Spain, Italy    → 0.25 - 0.30 (LOW-MEDIUM)
+  Switzerland                           → 0.30
+  India                                 → 0.40 (MEDIUM)
+  Morocco                               → 0.50
+  Mexico, Turkey                        → 0.65 (MEDIUM-HIGH)
+  UAE, Albania                          → 0.70 (HIGH)
+  Nigeria                               → 0.75
+  Pakistan                              → 0.80 (HIGH)
+
+PAYMENT TYPE NORMALIZATION:
+  "ACH"           → "ach"
+  "Cheque"        → "cheque"
+  "Cash Deposit"  → "cash_deposit"
+  "Cash Withdrawal" → "cash_withdrawal"
+  "Cross-border"  → "cross_border"
+  "Credit cards"  → "credit_card"
+  "Debit card"    → "debit_card"
+
+EXECUTION TIME: ~20–40 seconds for 1 million rows.
+
+EXPECTED OUTPUT:
+  Input  : /content/drive/MyDrive/Dataset.csv
+  Output : /content/trs/TRS MODEL/data/raw/transactions_labelled.parquet
+  MLflow run ID: <hex string>
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 7 — Stage 1: Load & Validate Data
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/data/loader.py
+
+WHAT IT DOES:
+  Loads the Parquet file created in Stage 0 into a pandas DataFrame.
+  Validates that it has the expected columns and data types.
+  Logs basic statistics to MLflow.
+
+CODE BREAKDOWN:
+
+  loader = DataLoader(cfg)
+  df_raw = loader.load(PARQUET_OUT)
+  ↳ DataLoader reads the Parquet file using pyarrow/pandas.
+    It also validates:
+      - Required columns are present
+      - timestamp column is datetime type
+      - label column is 0/1 integer
+      - txn_amount is positive
+    If validation fails, it logs a warning but doesn't stop execution.
+
+  n_sus = (df_raw['label'] == 1).sum()
+  ↳ Count of suspicious (Is_laundering=1) transactions.
+    Should be approximately 940 out of ~1,048,575.
+    The fraud rate is ~0.09% — extremely imbalanced.
+
+  mlflow.log_param('n_rows',       n_total)
+  mlflow.log_param('n_suspicious', int(n_sus))
+  ↳ Records these counts in the MLflow run for future reference.
+
+EXPECTED OUTPUT:
+  ═══════════════════════════════════════════════════════
+    Total rows       :    1,048,575
+    Suspicious (1)   :          940  (0.0896%)
+    Normal     (0)   :    1,047,635  (99.9104%)
+    Columns          :           25
+    Date range       : 2022-01-01 → 2023-09-30
+  ═══════════════════════════════════════════════════════
+  Plus a table showing the first 5 rows.
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 8 — Stage 2: Temporal Split (70/15/15) + StandardScaler
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/data/splitter.py
+
+WHAT IT DOES:
+  Splits the data into training, validation, and test sets.
+  Fits a StandardScaler on training data only.
+  Saves all three splits as Parquet files.
+  Also saves a pre-scale copy of the test set for the Rule Engine demo later.
+
+WHY TEMPORAL SPLIT (NOT RANDOM SPLIT)?
+  AML models must not "see the future". A random split could put a transaction
+  from December 2022 in training and one from March 2022 in testing — the model
+  would have been trained on data it shouldn't have seen.
+  Temporal split ensures: ALL training data comes before ALL validation data,
+  which comes before ALL test data.
+
+  Timeline: ──────────────────────────────────────────────────────────►
+                  70% TRAIN           15% VAL         15% TEST
+              Jan 2022 ─────── Oct 2022 ──── Jan 2023 ──── Sep 2023
+
+CODE BREAKDOWN:
+
+  df_sorted = df_raw.sort_values('timestamp').reset_index(drop=True)
+  ↳ Sort all rows chronologically (oldest first).
+    reset_index(drop=True) renumbers rows 0, 1, 2, ... after sorting.
+
+  n_train = int(n * 0.70)   # 70% → training
+  n_val   = int(n * 0.15)   # 15% → validation
+  # remaining 15% → test
+  ↳ These ratios come from config.yaml: train_frac: 0.70, val_frac: 0.15
+
+  test_df_raw = df_sorted.iloc[n_train + n_val:].copy()
+  ↳ IMPORTANT: This saves the test set BEFORE scaling.
+    The rule engine needs the original transaction amounts (in £).
+    After the scaler is applied, txn_amount becomes a normalized value
+    (e.g., £9,500 becomes 2.31 after scaling), which would break rule checks
+    like "is this amount above £10,000?".
+    So we save the raw test data here for use in Cell 16 (Rule Engine demo).
+
+  splitter = TemporalSplitter(cfg)
+  train_df, val_df, test_df = splitter.split(df_raw)
+  ↳ TemporalSplitter.split() does:
+    1. Sorts df_raw by timestamp
+    2. Splits into 3 sets by row count
+    3. Fits StandardScaler on training continuous columns:
+         CONTINUOUS_COLS = [txn_amount, amount_log, amount_vs_avg_ratio,
+                            amount_percentile, days_since_last_txn,
+                            txn_count_24h, txn_count_7d, txn_count_30d,
+                            velocity_change_ratio, counterparty_country_risk,
+                            crs_score, cp_diversity_ratio, out_degree,
+                            in_degree, pagerank, betweenness, clustering,
+                            high_risk_neighbours, ip_risk]
+    4. Transforms all 3 sets using the training scaler statistics
+       (train: fit_transform; val & test: transform only — no data leakage)
+
+  splitter.save(train_df, val_df, test_df)
+  ↳ Saves:
+      data/processed/train.parquet
+      data/processed/val.parquet
+      data/processed/test.parquet
+      models/scaler.pkl    ← StandardScaler object + column names
+
+WHY STANDARDSCALER?
+  Many ML algorithms including XGBoost benefit from scaled features.
+  Raw txn_amount ranges from £1 to £10M — a range of 10M.
+  After scaling: mean=0, std=1 — the feature contributes proportionally
+  to the others rather than dominating due to its large scale.
+  StandardScaler(x) = (x - mean) / std
+
+EXPECTED OUTPUT:
+  Split summary (after StandardScaler applied to continuous cols):
+    Train :    733,002 rows | suspicious= 658 (0.0898%)
+    Val   :    157,786 rows | suspicious= 141 (0.0893%)
+    Test  :    157,787 rows | suspicious= 141 (0.0893%)
+  Scaled columns (19): [txn_amount, amount_log, ...]
+  Scaler saved : .../models/scaler.pkl
+
+
+================================================================================
+PART 3 — MODEL TRAINING  (Cells 9–12)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────
+CELL 9 — Stage 3: CTGAN Synthetic Data Augmentation
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/data/synthetic.py
+
+WHAT IT DOES:
+  CTGAN = Conditional Tabular GAN (Generative Adversarial Network for tables).
+  Generates artificial suspicious transactions to help the model learn fraud
+  patterns from more examples.
+
+WHY IS THIS NEEDED?
+  Training set has only ~658 suspicious transactions out of 733,002 rows.
+  658 examples is very few for a model to learn complex fraud patterns.
+  CTGAN creates synthetic fraud transactions that statistically resemble
+  real suspicious transactions, giving the model more to learn from.
+
+THE TOGGLE:
+  SKIP_CTGAN = True   (default)
+  ↳ True  → Skip (either use cached synthetic data or train without it)
+    False → Run CTGAN (requires sdv package from Cell 3 INSTALL_SDV=True)
+
+  To enable CTGAN:
+    1. In Cell 3, set INSTALL_SDV = True → run Cell 3 again
+    2. In Cell 9, set SKIP_CTGAN = False → run Cell 9
+
+CODE BREAKDOWN (when SKIP_CTGAN = False):
+
+  THREE TYPOLOGIES — CTGAN trains a separate synthesizer for each:
+
+  1. STRUCTURING typology:
+     Real examples selected: transactions with below_ctr_threshold=1
+                             OR structuring_pattern=1
+     Meaning: transactions intentionally kept just below £10,000 to avoid
+     Currency Transaction Report (CTR) requirements.
+     The CTGAN learns: what does a structuring transaction look like?
+
+  2. LAYERING typology:
+     Real examples selected: rapid_movement_flag=1 OR cycle_flag=1
+     Meaning: money moving rapidly between accounts or in circular patterns.
+     CTGAN learns: what does a layering transaction look like?
+
+  3. HIGH_RISK_WIRE typology:
+     Real examples selected: is_international=1 AND country_risk >= threshold
+     Meaning: large international transfers to high-risk jurisdictions.
+     CTGAN learns: what does a high-risk international wire look like?
+
+  FOR EACH TYPOLOGY:
+    synthesizer = CTGANSynthesizer(metadata, epochs=cfg epochs, batch_size=...)
+    synthesizer.fit(real_subset_features)
+    fake = synthesizer.sample(num_rows=per_typology * 2)
+    fake = _postprocess(fake)   # snap binary cols, clip ranges
+    fake = fake.head(per_typology)
+
+  _postprocess() ensures synthetic data is realistic:
+    - Binary columns (is_sanctioned, is_pep, etc.) → rounded to 0 or 1
+    - txn_amount clipped to [1, 10,000,000]
+    - counterparty_country_risk clipped to [0, 1]
+    - txn_type_encoded clipped to [0, 6]
+
+  THREE QUALITY GATES (must all pass before synthetic data is accepted):
+
+    Gate 1 — FPD Quality Score > 0.75
+      Uses SDV's evaluate_quality() function.
+      FPD = Fidelity (do synthetic columns match real distributions?),
+             Privacy (no real rows memorized), Diversity (variety of patterns).
+      If score < 0.75 → warning issued, data still used but flagged.
+
+    Gate 2 — Discriminator AUROC < 0.75
+      Trains a RandomForestClassifier to distinguish real vs synthetic rows.
+      AUROC = Area Under ROC Curve.
+      If AUROC is HIGH (0.9), the discriminator easily tells them apart
+        → synthetic data doesn't look like real data → bad quality.
+      If AUROC is LOW (< 0.75), the discriminator can't tell them apart
+        → synthetic data looks like real data → good quality.
+
+    Gate 3 — All 3 typologies present
+      At least some synthetic rows must exist for each of the 3 typology types.
+      If one typology failed completely, the pipeline raises RuntimeError.
+
+  AUGMENTATION:
+    synthetic_train = [feature columns only, label=1]
+    train_df_aug = concat([train_df, synthetic_train])
+    train_df_aug = shuffle(train_df_aug)  # mix synthetic and real
+    ↳ The original 733,002 rows + synthetic rows = augmented training set.
+
+EXPECTED OUTPUT (with SKIP_CTGAN=False):
+  Training 3 CTGAN synthesizers ...
+    [structuring] 427 real suspicious rows for training
+    Gate 1 FPD quality score: 0.82 (threshold 0.75) ✓
+    Gate 2 discriminator AUROC: 0.63 (must be < 0.75) ✓
+    [structuring] Generated 2,430 synthetic rows
+    [layering]    Generated 2,430 synthetic rows
+    [high_risk_wire] Generated 2,430 synthetic rows
+  Total synthetic rows: 7,290
+  Augmented training set: 740,292 rows (7,948 suspicious)
+
+EXPECTED OUTPUT (with SKIP_CTGAN=True, no cache):
+  CTGAN skipped — no cached data. Continuing without augmentation.
+  No augmentation — original training set: 733,002 rows
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 10 — Stage 4: Feature Engineering (41 Features)
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/features/engineer.py
+
+WHAT IT DOES:
+  Takes the raw transaction data (txn_amount, txn_type, timestamp, etc.)
+  and builds 41 numerical features that capture AML risk signals.
+
+WHY FEATURE ENGINEERING?
+  Raw transaction data has limited direct signals. A raw £9,500 cash deposit
+  looks normal. But if we know it's just below the £10,000 CTR threshold,
+  happens at an unusual hour, the sender has done 8 similar transactions this
+  week, and the counterparty is in a high-risk country — these COMBINATIONS
+  are strong money laundering signals. Feature engineering captures this.
+
+CODE BREAKDOWN:
+
+  fe = FeatureEngineer()
+  train_fe = fe.build_features(train_df_aug)
+  val_fe   = fe.build_features(val_df)
+  test_fe  = fe.build_features(test_df)
+  ↳ build_features() processes every row in the DataFrame and creates
+    new columns for each of the 41 features.
+    Applied separately to train, val, test.
+
+  X_train = get_feature_matrix(train_fe).astype(np.float32)
+  ↳ get_feature_matrix() extracts only the 41 feature columns (not label,
+    not transaction_id, not customer_id) and returns a numpy array.
+    Shape: (733002, 41) for training set.
+
+THE 41 FEATURES (8 groups):
+
+  GROUP 1 — Amount Features (5 features):
+    txn_amount         : Raw transaction amount (already StandardScaler-normalized)
+    amount_log         : log(txn_amount + 1) — compresses large values
+    amount_vs_avg_ratio: txn_amount / customer_average_amount
+                         > 1.0 means this transaction is larger than usual for this customer
+    amount_percentile  : Where this amount ranks among all transactions (0–100th percentile)
+    is_round_amount    : 1 if amount is a round number (100, 5000, 10000) — common in fraud
+
+  GROUP 2 — CTR Threshold Features (3 features):
+    below_ctr_threshold : 1 if amount is between £9,000 and £10,000
+                          (suspicious: intentionally below the reporting threshold)
+    above_ctr_threshold : 1 if amount is ≥ £10,000 (requires Currency Transaction Report)
+    structuring_pattern : 1 if multiple transactions sum to just below £10,000
+
+  GROUP 3 — Temporal Features (4 features):
+    hour_of_day        : 0–23, hour when transaction occurred
+    is_weekend         : 1 if Saturday or Sunday
+    is_unusual_hour    : 1 if transaction at 11pm–5am (suspicious: outside business hours)
+    days_since_last_txn: Days since this customer's previous transaction
+
+  GROUP 4 — Velocity Features (5 features):
+    txn_count_24h      : How many transactions this customer made in last 24 hours
+    txn_count_7d       : Transactions in last 7 days
+    txn_count_30d      : Transactions in last 30 days
+    velocity_change_ratio: (txn_count_7d / txn_count_30d) * 4 — is activity accelerating?
+    rapid_movement_flag: 1 if multiple high-value transactions in short time
+
+  GROUP 5 — Counterparty Features (5 features):
+    counterparty_country_risk: Risk score of receiver's country (0.15–0.80)
+    is_sanctioned      : 1 if counterparty is on sanctions list
+    is_new_counterparty: 1 if this customer has never transacted with this receiver before
+    is_cash_counterparty: 1 if counterparty is associated with cash transactions
+    cp_diversity_ratio : Ratio of unique counterparties vs total transactions
+
+  GROUP 6 — Context Features (6 features):
+    txn_type_encoded   : Payment type as integer (0=ACH, 1=cheque, 2=cash_deposit, etc.)
+    is_cash            : 1 if cash_deposit or cash_withdrawal
+    is_international   : 1 if sender and receiver are in different countries
+    crs_score          : Customer Risk Score (based on country, PEP status, etc.)
+    band_encoded       : Customer's current risk band as integer (0=LOW, 3=CRITICAL)
+    is_pep             : 1 if customer is Politically Exposed Person
+
+  GROUP 7 — Graph/Network Features (7 features):
+    out_degree         : Number of unique accounts this customer sends money to
+    in_degree          : Number of unique accounts sending money to this customer
+    pagerank           : PageRank score in the transaction graph (importance)
+    betweenness        : How many shortest paths go through this customer (bridge role)
+    clustering         : Clustering coefficient (part of tight group = suspicious)
+    cycle_flag         : 1 if this transaction is part of a circular money flow
+    high_risk_neighbours: Count of high-risk accounts within 2 hops in the graph
+
+  GROUP 8 — Geo/Device Features (6 features):
+    geo_mismatch       : 1 if transaction location doesn't match customer's home country
+    impossible_travel  : 1 if customer appears to be in two distant locations at once
+    new_device         : 1 if transaction is from a device not seen before
+    ip_risk            : Risk score of the IP address used (0–1)
+    vpn_flag           : 1 if a VPN/proxy was detected
+    channel_switch     : 1 if customer suddenly switched payment channel
+
+EXECUTION TIME: ~3–5 minutes for 1 million rows.
+
+EXPECTED OUTPUT:
+  Building feature matrices for train / val / test ...
+  Feature matrices:
+    X_train : (733002, 41)  |  suspicious=658
+    X_val   : (157786, 41)  |  suspicious=141
+    X_test  : (157787, 41)  |  suspicious=141
+  41 feature names:
+     1. txn_amount
+     2. amount_log
+     ...
+    41. channel_switch
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 11 — Stage 5: XGBoost Classifier + Optional Optuna Tuning
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/models/xgboost_model.py
+
+WHAT IT DOES:
+  Trains an XGBoost (Extreme Gradient Boosting) classifier to predict
+  whether a transaction is suspicious.
+  Optionally uses Optuna to find the best hyperparameters first.
+
+THE TOGGLE:
+  SKIP_OPTUNA = True   (default)
+  ↳ True  → Use preset good parameters, train in ~2 minutes
+    False → Run 30 Bayesian trials first, then train with best params (~15 min)
+
+CODE BREAKDOWN:
+
+  spw = max(1, int((y_train == 0).sum() / max(y_train.sum(), 1)))
+  ↳ scale_pos_weight = ratio of negative to positive samples
+    = 733,002 - 658 / 658 ≈ 1113
+    This tells XGBoost to weight each suspicious transaction 1113 times more
+    than a normal one, compensating for the severe class imbalance.
+
+  DEFAULT PARAMETERS (when SKIP_OPTUNA=True):
+    n_estimators     : 300    — build 300 decision trees
+    max_depth        : 5      — each tree can be at most 5 levels deep
+    learning_rate    : 0.05   — step size for weight updates (small = careful)
+    subsample        : 0.8    — use 80% of training rows per tree (prevents overfitting)
+    colsample_bytree : 0.8    — use 80% of features per tree
+    scale_pos_weight : ~1113  — class imbalance compensation
+    gamma            : 0.1    — minimum gain to make a split (regularization)
+    reg_alpha        : 0.1    — L1 regularization on weights
+    reg_lambda       : 1.0    — L2 regularization on weights
+
+  HOW XGBOOST TRAINS:
+    It builds decision trees one at a time.
+    Each new tree tries to correct the mistakes of all previous trees.
+    The "gradient" in gradient boosting means: we compute the gradient of
+    the loss function (binary crossentropy) and use it to guide tree building.
+    After 300 trees, we have a strong ensemble that can classify transactions.
+
+  OPTUNA (when SKIP_OPTUNA=False):
+    study = optuna.create_study(direction='maximize',
+                                sampler=TPESampler(seed=42))
+    study.optimize(_objective, n_trials=30)
+    ↳ TPE = Tree-structured Parzen Estimator — a Bayesian optimization algorithm.
+      It learns from previous trials to suggest better hyperparameter values.
+      n_trials=30 means 30 different hyperparameter combinations are tried.
+      Each trial uses TimeSeriesSplit(5) cross-validation — 5-fold with time order.
+      Objective function: maximize PR-AUC on validation fold.
+
+  xgb_model.train(X_train, y_train, X_val, y_val)
+  ↳ After params are set (default or Optuna-tuned):
+    1. Trains XGBClassifier with early_stopping_rounds=20
+       (if val AUC doesn't improve for 20 rounds → stop early, use best model)
+    2. Computes val_proba = predict_proba(X_val)[:, 1] (probability of fraud)
+    3. Calibrates decision threshold:
+       Searches for lowest threshold giving recall ≥ 0.95
+       (we want to catch 95% of fraud, accepting some false positives)
+    4. Fits SHAP TreeExplainer on the trained model (for explanations)
+
+  xgb_model.evaluate(X_test, y_test, split='test')
+  ↳ Computes on the held-out test set:
+      ROC-AUC  : Area under Receiver Operating Characteristic curve
+      PR-AUC   : Area under Precision-Recall curve (better for imbalanced data)
+      F1-Score : Harmonic mean of precision and recall
+      Precision: Of all flagged transactions, what % were truly suspicious?
+      Recall   : Of all suspicious transactions, what % did we catch?
+
+  xgb_model.save()
+  ↳ Saves to: models/xgboost_model.pkl
+    Contains: trained model, SHAP explainer, threshold, feature names.
+
+EXPECTED OUTPUT:
+  Class imbalance ratio (scale_pos_weight hint): 1113
+  Using default params (set SKIP_OPTUNA=False for Bayesian tuning)
+
+  Training XGBoost...
+  --- XGBoost Test Metrics ---
+    roc_auc                       : 0.9xxx
+    pr_auc                        : 0.7xxx
+    f1                            : 0.6xxx
+    precision                     : 0.5xxx
+    recall                        : 0.9xxx
+    Threshold (recall>=0.95)      : 0.xxxx
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 12 — Stage 6: Autoencoder Anomaly Detector
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/models/autoencoder.py
+FRAMEWORK: PyTorch
+
+WHAT IT DOES:
+  Trains a deep autoencoder neural network as an UNSUPERVISED anomaly detector.
+  Unlike XGBoost (which learns from labeled suspicious/normal),
+  the autoencoder learns what NORMAL transactions look like,
+  then flags anything that doesn't fit as anomalous.
+
+CODE BREAKDOWN:
+
+  X_train_normal = X_train[y_train == 0]
+  X_val_normal   = X_val[y_val == 0]
+  ↳ Train ONLY on normal (label=0) transactions.
+    The autoencoder must never see suspicious transactions during training.
+    If it did, it would also learn to reconstruct suspicious patterns —
+    we want it to reconstruct ONLY normal patterns.
+
+  ae_model = AutoencoderAnomalyDetector(cfg)
+  ae_model.fit(X_train_normal, X_val_normal)
+  ↳ The fit() method:
+    1. Creates the neural network (architecture below)
+    2. Trains it to reconstruct its own input with minimum error
+    3. Uses early stopping: stops if val reconstruction error doesn't
+       improve for 10 consecutive epochs
+    4. Maximum 200 epochs
+    5. After training, computes anomaly_threshold:
+         Score every NORMAL validation transaction
+         anomaly_threshold = 99th percentile of those reconstruction errors
+         Any transaction with error > threshold is flagged as anomalous
+
+  AUTOENCODER ARCHITECTURE:
+    Input  (41)  → Encoder layer 1 (64)  [BatchNorm + ReLU + Dropout 0.15]
+                 → Encoder layer 2 (32)  [BatchNorm + ReLU + Dropout 0.15]
+                 → Encoder layer 3 (16)  [BatchNorm + ReLU + Dropout 0.15]
+                 → Bottleneck     (8)   [compressed representation]
+                 → Decoder layer 1 (16)  [BatchNorm + ReLU + Dropout 0.15]
+                 → Decoder layer 2 (32)  [BatchNorm + ReLU + Dropout 0.15]
+                 → Decoder layer 3 (64)  [BatchNorm + ReLU + Dropout 0.15]
+    Output (41)  [no activation — raw reconstruction]
+
+  HOW ANOMALY DETECTION WORKS:
+    For any new transaction, the autoencoder tries to reconstruct it.
+    If the transaction looks like normal transactions it was trained on:
+      → Reconstruction error is LOW → normal transaction
+    If the transaction is unusual (anomalous):
+      → The autoencoder fails to reconstruct it well
+      → Reconstruction error is HIGH → suspicious (anomaly)
+
+    Reconstruction error = mean((original - reconstructed)^2) per feature
+    This is Mean Squared Error (MSE).
+
+  ae_model.score(X_val)
+  ↳ Computes reconstruction error for every row.
+    Converts to 0–1 score: error / anomaly_threshold, clipped to [0, 1]
+    A score of 0.0 = perfectly reconstructed = very normal
+    A score of 1.0 = reconstruction fails badly = very anomalous
+
+  ae_model.save()
+  ↳ Saves to: models/autoencoder.pt (PyTorch state dict)
+             models/autoencoder_meta.pkl (threshold and config)
+
+EXECUTION TIME:
+  CPU: ~5–10 minutes (stops early via patience)
+  GPU (T4): ~1–2 minutes
+
+EXPECTED OUTPUT:
+  Training autoencoder on 732,344 normal samples
+  Val normal samples      : 157,645
+  Architecture            : 41→64→32→16→8→16→32→64→41
+
+  Epoch   1 | train_loss=0.xxxx | val_loss=0.xxxx
+  Epoch  10 | train_loss=0.xxxx | val_loss=0.xxxx
+  Early stopping at epoch xx
+  Autoencoder anomaly threshold : xx.xxxxxx
+  Val  PR-AUC                   : 0.xxxx
+  Test PR-AUC                   : 0.xxxx
+  Test ROC-AUC                  : 0.xxxx
+
+NOTE ON AE PERFORMANCE:
+  The autoencoder's PR-AUC may be lower than XGBoost.
+  This is expected — the dataset's velocity features (txn_count_24h, etc.)
+  are all 0 in the raw IBM dataset (no rolling window available in batch data).
+  The autoencoder struggles to distinguish anomalies when these key features
+  are all identical. XGBoost handles this better with scale_pos_weight.
+  The ensemble calibration will assign a lower weight to AE accordingly.
+
+
+================================================================================
+PART 4 — ENSEMBLE & EVALUATION  (Cells 13–17)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────
+CELL 13 — Stage 7: Ensemble Weight Calibration
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/ensemble/scorer.py
+
+WHAT IT DOES:
+  Combines the three model scores (XGBoost + Autoencoder + Rules) into
+  a single TRS score using mathematically optimized weights.
+
+CODE BREAKDOWN:
+
+  rule_val_scores  = np.zeros(len(X_val),  dtype=np.float32)
+  rule_test_scores = np.zeros(len(X_test), dtype=np.float32)
+  ↳ The rule engine runs at serving time (per transaction, with history).
+    In batch training, we use zeros as a proxy.
+    The calibration will assign a weight to rules; during live scoring,
+    the actual rule engine output fills this slot.
+
+  ensemble = EnsembleScorer(cfg)
+  weights = ensemble.calibrate_weights(
+      xgb_val_scores, ae_val_scores, rule_val_scores, y_val)
+  ↳ calibrate_weights() uses scipy.optimize.minimize (SLSQP method):
+
+    Objective: minimize negative PR-AUC on validation set
+    Variables: w_xgb, w_ae, w_rules (3 weights)
+    Constraints:
+      - All weights ≥ 0.01 (each model has at least 1% contribution)
+      - All weights ≤ 0.99
+      - Weights sum to 1.0 (equality constraint)
+    Starting point: initial_weights from config.yaml
+
+    The optimizer tries different weight combinations:
+      combined_score = w_xgb * xgb_score + w_ae * ae_score + w_rules * rule_score
+    It finds the combination that gives highest PR-AUC on the validation set.
+
+  HOW TRS SCORE IS COMPUTED:
+    raw = w_xgb * xgb_score + w_ae * ae_score + w_rules * rule_score
+    trs_score = clip(raw * 100, 0, 100)
+
+    Example:
+      xgb_score  = 0.85 (XGBoost says 85% probability of fraud)
+      ae_score   = 0.60 (Autoencoder anomaly score)
+      rule_score = 0.50 (Rules triggered)
+      weights    = xgb=0.75, ae=0.05, rules=0.20
+      raw        = 0.75*0.85 + 0.05*0.60 + 0.20*0.50 = 0.6375 + 0.03 + 0.10 = 0.7675
+      trs_score  = 76.75 → CRITICAL band
+
+  CRITICAL OVERRIDE:
+    If the BB_SANCTIONS rule fires (sanctioned counterparty):
+      trs_score = max(trs_score, 80)
+    This forces TRS ≥ 80 regardless of model scores.
+
+  RISK BANDS:
+    LOW      : TRS ≤ 30   → no action
+    MEDIUM   : 31 ≤ TRS ≤ 55 → analyst review
+    HIGH     : 56 ≤ TRS ≤ 75 → escalate
+    CRITICAL : TRS > 75   → block + SAR
+
+  trs_scores = ensemble.batch_score(xgb_test_scores, ae_test_scores, rule_test_scores)
+  ↳ Computes TRS scores for all 157,787 test transactions at once (vectorized).
+
+  ensemble.save()
+  ↳ Saves to: models/ensemble_weights.pkl
+
+EXPECTED OUTPUT:
+  Calibrating ensemble weights via scipy.minimize (SLSQP, PR-AUC objective)...
+  Calibrated weights: xgb=0.xxxx  ae=0.xxxx  rules=0.xxxx
+
+  Ensemble Test PR-AUC  : 0.xxxx
+  Ensemble Test ROC-AUC : 0.xxxx
+
+  TRS Band Distribution on Test Set:
+    LOW       157,434  ████████████████████████████
+    MEDIUM        200  █
+    HIGH          100
+    CRITICAL       53
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 14 — Evaluation: Confusion Matrix & Classification Report
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Evaluates both XGBoost and the Ensemble on the test set.
+  Shows confusion matrix as a heatmap.
+  Prints precision, recall, F1 scores.
+
+CODE BREAKDOWN:
+
+  xgb_preds = (xgb_test_scores >= xgb_model.threshold).astype(int)
+  ↳ Convert XGBoost probabilities to binary predictions.
+    Any probability ≥ threshold → predict suspicious (1).
+    threshold was calibrated in Cell 11 to give recall ≥ 0.95.
+
+  ens_preds = (trs_scores >= 31).astype(int)
+  ↳ Ensemble: TRS ≥ 31 (entering MEDIUM band) → suspicious.
+
+  CONFUSION MATRIX EXPLAINED:
+                      Predicted Normal   Predicted Suspicious
+    True Normal   →     TN (True Neg)      FP (False Positive)
+    True Suspicious →   FN (False Neg)     TP (True Positive)
+
+    TN = normal transactions correctly identified as normal
+    FP = normal transactions wrongly flagged as suspicious (false alarms)
+    FN = suspicious transactions missed (dangerous — money laundering slips through)
+    TP = suspicious transactions correctly caught
+
+  PRECISION = TP / (TP + FP)
+    "Of all transactions I flagged, what fraction were really suspicious?"
+    High precision = few false alarms.
+
+  RECALL = TP / (TP + FN)
+    "Of all suspicious transactions, what fraction did I catch?"
+    High recall = few missed suspicious transactions.
+    In AML, RECALL IS MORE IMPORTANT. Missing fraud is worse than false alarms.
+
+  F1-SCORE = 2 × (Precision × Recall) / (Precision + Recall)
+    Harmonic mean. Balanced measure when both precision and recall matter.
+
+EXPECTED OUTPUT:
+  Confusion Matrix heatmap (Plotly interactive chart)
+  XGBoost Classification Report:
+               precision    recall  f1-score   support
+    Normal       1.0000    0.9995    0.9997   157646
+    Suspicious   0.4xxx    0.9xxx    0.6xxx      141
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 15 — Evaluation Plots: ROC · PR · SHAP · TRS Distribution
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Creates a 4-panel interactive Plotly dashboard with:
+  1. ROC Curve
+  2. Precision-Recall Curve
+  3. TRS Score Distribution
+  4. XGBoost vs Ensemble score scatter
+  Plus a SHAP feature importance bar chart.
+
+CODE BREAKDOWN:
+
+  PANEL 1 — ROC CURVE:
+    Plots False Positive Rate (x) vs True Positive Rate (y).
+    At threshold=0, everything is flagged → FPR=1, TPR=1 (top right)
+    At threshold=1, nothing is flagged → FPR=0, TPR=0 (bottom left)
+    A perfect model reaches the top-left corner (FPR=0, TPR=1).
+    ROC-AUC = area under this curve (1.0 = perfect, 0.5 = random)
+    Both XGBoost and Ensemble curves are shown.
+
+  PANEL 2 — PRECISION-RECALL CURVE:
+    Better than ROC for imbalanced datasets.
+    Plots Recall (x) vs Precision (y).
+    A good model stays in the top-right (high precision AND high recall).
+    PR-AUC = area under this curve.
+    For a random classifier: PR-AUC ≈ fraud rate = 0.0009 (tiny).
+    Our model should achieve PR-AUC of ~0.7–0.9.
+
+  PANEL 3 — TRS SCORE DISTRIBUTION:
+    Histogram of TRS scores for normal (green) and suspicious (red) transactions.
+    Vertical dashed lines show band boundaries (30, 55, 75).
+    Ideal: green bars concentrated on left (low scores),
+           red bars concentrated on right (high scores).
+    Some overlap is expected at the boundary.
+
+  PANEL 4 — XGB vs ENSEMBLE SCATTER:
+    Each dot is a test transaction.
+    x-axis = XGBoost raw probability
+    y-axis = Ensemble normalized score (TRS/100)
+    Green dots = normal, Red dots = suspicious.
+    Shows how the ensemble modifies XGBoost's raw scores.
+
+  SHAP BAR CHART:
+    SHAP = SHapley Additive exPlanations.
+    For each of the top 20 features, shows the mean absolute SHAP value
+    across 500 test transactions.
+    Higher SHAP = that feature has more influence on predictions.
+    Example typical top features:
+      txn_amount              → high amount = high risk
+      below_ctr_threshold     → structuring signal = very high risk
+      counterparty_country_risk → high-risk destination = high risk
+      txn_count_24h           → velocity spike = high risk
+      is_sanctioned           → immediate high risk
+
+    xgb_model.explainer.shap_values(X_test[sample_idx])
+    ↳ SHAP TreeExplainer computes exact Shapley values for tree-based models.
+      This is fast because it uses the tree structure directly.
+      For 500 samples and 41 features, this takes ~5–15 seconds.
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 16 — Rule Engine: Batch Evaluation on Test Transactions
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/rules/engine.py
+
+WHAT IT DOES:
+  Runs all 9 Bangladesh Bank (BB) AML compliance rules on 1,000 raw test
+  transactions. Shows which rules fire most frequently.
+
+WHY A RULE ENGINE ALONGSIDE ML MODELS?
+  ML models learn statistical patterns but can miss rule-based violations.
+  AML regulations (Bangladesh Bank Circular 2022) require specific rules
+  to ALWAYS be checked regardless of model predictions.
+  Example: even a £10 transaction to a sanctioned entity MUST be flagged.
+  Rules also provide human-readable explanations for compliance officers.
+
+CODE BREAKDOWN:
+
+  rule_engine = RuleEngine(cfg)
+  ↳ Initializes all 9 BB AML rules defined in config.yaml.
+
+  sample_raw = test_df_raw.sample(n_sample, random_state=42)
+  ↳ Uses test_df_raw — the UNSCALED test data saved in Cell 8.
+    IMPORTANT: Rules check real values (is amount ≥ £10,000?).
+    The scaled test_df has txn_amount normalized to ~2.3, not £10,000.
+    Using scaled values would give wrong rule results.
+
+  for _, row in sample_raw.iterrows():
+      txn_dict = row.to_dict()
+      rule_results, rule_score, is_critical = rule_engine.evaluate(txn_dict, {})
+  ↳ rule_engine.evaluate() returns:
+      rule_results   → list of RuleResult objects (one per rule)
+      rule_score     → combined score 0–1 from all triggered rules
+      is_critical    → True if BB_SANCTIONS rule fired (triggers override ≥80)
+
+  THE 9 BANGLADESH BANK AML RULES:
+    BB_HIGH_VALUE       : Transaction ≥ £10,000 (CTR threshold)
+    BB_STRUCTURING      : Amount between £9,000-£9,999 (just below CTR)
+    BB_SANCTIONS        : Counterparty on sanctions list → CRITICAL OVERRIDE
+    BB_PEP              : Politically Exposed Person customer
+    BB_RAPID_MOVEMENT   : Multiple transactions in short time window
+    BB_INTERNATIONAL    : Large international transfer to high-risk country
+    BB_UNUSUAL_HOUR     : Transaction between 11pm and 5am
+    BB_VELOCITY_SPIKE   : Sudden increase in transaction frequency
+    BB_ROUND_AMOUNT     : Suspiciously round amounts (10000, 50000, etc.)
+
+  is_critical = True when BB_SANCTIONS fires.
+  This causes: trs_score = max(trs_score, 80) in the ensemble scorer.
+
+EXPECTED OUTPUT:
+  Rule engine has 9 rules.
+  Evaluating 1000 raw test transactions...
+
+  Rule engine results on 1000 transactions:
+    Any rule triggered    : xxx
+    Critical overrides    : x
+    Suspicious in sample  : x
+
+  Top rules triggered:
+    BB_HIGH_VALUE                 : xxx
+    BB_STRUCTURING                : xxx
+    BB_UNUSUAL_HOUR               : xxx
+    BB_VELOCITY_SPIKE             : xxx
+    ...
+
+  Sample of suspicious transactions with rule info: (table shown)
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 17 — Model Summary & Saved Artefacts
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Lists all files saved to the models/ directory with their sizes.
+  Prints a final training summary.
+  Closes the MLflow run.
+
+SAVED FILES:
+  models/
+    xgboost_model.pkl        → XGBoost classifier + SHAP explainer + threshold
+    autoencoder.pt           → PyTorch autoencoder state dict
+    autoencoder_meta.pkl     → Anomaly threshold + architecture config
+    ensemble_weights.pkl     → Calibrated xgb/ae/rules weights
+    scaler.pkl               → StandardScaler + column names it was fitted on
+    ctgan_synthesizers.pkl   → Only present if CTGAN was run
+
+  mlflow.end_run()
+  ↳ Closes the MLflow experiment run.
+    All logged parameters and metrics are now permanently saved to mlruns.db.
+
+
+================================================================================
+PART 5 — LIVE SCORING  (Cells 18–21)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────
+CELL 18 — Section Header (Markdown)
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Markdown (display only)
+  Explains what the scoring engine is and the execution flow:
+  TransactionScorer.from_saved_models(cfg)
+    → loads all models from models/ directory
+    → applies StandardScaler to raw input before feature engineering
+    → runs XGBoost → Autoencoder → Rule Engine → Ensemble in sequence
+    → returns TRSResult with all scores and explanations
+    → target: < 100ms per transaction
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 19 — Load Production Scoring Engine
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+SOURCE FILE: src/serving/score_transaction.py
+
+WHAT IT DOES:
+  Loads the TransactionScorer using all models trained in Cells 11–13.
+  Runs a smoke test on a single transaction to verify everything works.
+
+CODE BREAKDOWN:
+
+  scorer = TransactionScorer.from_saved_models(cfg)
+  ↳ from_saved_models() does the following in sequence:
+    1. Loads models/scaler.pkl:
+         scaler_obj = the fitted StandardScaler
+         scaler_cols = the column names it was fitted on
+    2. XGBoostTRSModel.load(cfg)    → loads models/xgboost_model.pkl
+    3. AutoencoderAnomalyDetector.load(cfg) → loads models/autoencoder.pt
+    4. EnsembleScorer(cfg).load()   → loads models/ensemble_weights.pkl
+    5. CustomerHistoryCache(cfg)    → connects to Redis (or uses in-memory fallback)
+    6. FeatureEngineer()            → the feature building logic
+    7. RuleEngine(cfg)              → all 9 BB rules
+
+  WHAT HAPPENS WHEN REDIS IS NOT AVAILABLE:
+    Colab does not have a Redis server running.
+    The CustomerHistoryCache constructor checks for Redis and if it can't
+    connect, it prints "redis-py not installed — using in-memory fallback".
+    The in-memory fallback is a Python dict that stores customer history.
+    This is fine for testing. In production, Redis would provide persistence
+    across requests from different server instances.
+
+  SMOKE TEST TRANSACTION:
+    {
+      'txn_amount': 9500.0,        ← just below £10,000 threshold
+      'txn_type': 'cash_deposit',  ← cash is higher risk
+      'is_international': 0,       ← domestic transaction
+      'is_sanctioned': 0,          ← not sanctioned
+      'is_pep': 0,                 ← not PEP
+      ...
+    }
+
+  FULL SCORING PIPELINE (happens inside score_transaction()):
+
+    STEP 1 — Scale raw fields:
+      raw_vals = [txn_amount=9500, txn_count_24h=3, ...]
+      scaled_vals = scaler.transform(raw_vals)
+      txn['txn_amount'] = scaled_val  ← overwrites with scaled value
+
+    STEP 2 — Feature engineering:
+      feature_vec = fe.build_single(txn, history)
+      X = feature_vec.reshape(1, -1)  ← shape (1, 41)
+
+    STEP 3 — XGBoost score:
+      xgb_score = xgb_model.predict_proba(X)[0]
+      shap_exp  = xgb_model.explain(X, top_k=5)[0]
+
+    STEP 4 — Autoencoder score:
+      ae_score = ae_model.score(X)[0]
+
+    STEP 5 — Rule engine:
+      rule_results, rule_score, critical_override = rule_engine.evaluate(txn, history)
+      rules_triggered = [r.rule_id for r in rule_results if r.triggered]
+
+    STEP 6 — Ensemble:
+      raw = w_xgb * xgb_score + w_ae * ae_score + w_rules * rule_score
+      trs_score = raw * 100
+      if critical_override: trs_score = max(trs_score, 80)
+      trs_score = clip(trs_score, 0, 100)
+      band = LOW/MEDIUM/HIGH/CRITICAL
+
+    STEP 7 — Cache update:
+      cache.update(customer_id, txn, trs_score)
+      ↳ Stores this transaction in customer history for future velocity calcs.
+
+    STEP 8 — Return TRSResult object
+
+EXPECTED OUTPUT:
+  TransactionScorer loaded from saved models.
+
+  Smoke test — cash deposit £9,500:
+    TRS Score       : xx.xx
+    Band            : MEDIUM or HIGH
+    XGB raw score   : 0.xxxx
+    AE  raw score   : 0.xxxx
+    Rules triggered : ['BB_STRUCTURING', 'BB_UNUSUAL_HOUR'] (example)
+    Critical override: False
+    Elapsed         : xx.x ms
+    SHAP top-5      : {'below_ctr_threshold': 0.23, 'txn_amount': 0.18, ...}
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 20 — Live Scoring Widget
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Launches a fully interactive form where you can enter transaction details
+  and instantly see the TRS risk score, explanation, and recommended action.
+
+WIDGET CONTROLS:
+
+  Amount (£) slider:
+    Range: £0 to £100,000, step £100
+    Key values to test:
+      £500   → normal small transaction → LOW
+      £9,500 → just below CTR threshold → MEDIUM/HIGH (structuring signal)
+      £45,000 → large amount → HIGH/CRITICAL
+      £0     → edge case
+
+  Payment Type dropdown:
+    ACH            → lowest risk (automated bank transfer)
+    Cheque         → low-medium risk
+    Cash Deposit   → higher risk (cash harder to trace)
+    Cash Withdrawal → higher risk
+    Cross-border Wire → highest risk (international money movement)
+    Credit Card    → medium risk
+    Debit Card     → low risk
+
+  Sender Country / Receiver Country:
+    When sender ≠ receiver → is_international = 1
+    Receiver country determines counterparty_country_risk:
+      UK, USA         → 0.15 (low risk)
+      India           → 0.40 (medium)
+      Turkey, Mexico  → 0.65
+      UAE, Albania    → 0.70
+      Nigeria         → 0.75
+      Pakistan        → 0.80 (highest)
+
+  Risk Flags:
+    Sanctioned counterparty → fires BB_SANCTIONS → CRITICAL override (TRS ≥ 80)
+    PEP customer → fires BB_PEP rule
+    Geo mismatch → transaction from different country than customer's home
+    New device   → transaction from unrecognized device
+    VPN detected → anonymization tool detected (suspicious)
+
+  Velocity (customer history):
+    Txns last 24h / 7d / 30d: how active is this customer recently?
+    High values → velocity spike → high risk
+
+  Score Transaction button:
+    Calls scorer.score_transaction(txn) with the widget values.
+    Returns result in < 100ms.
+
+OUTPUTS AFTER SCORING:
+
+  1. GAUGE CHART:
+     Semicircle gauge from 0 to 100.
+     Needle points to TRS score.
+     Background color changes by band:
+       0–30 (LOW)     : green background
+       31–55 (MEDIUM) : yellow background
+       56–75 (HIGH)   : red background
+       76–100 (CRITICAL): purple background
+
+  2. LAYER SCORES TABLE:
+     Shows individual contributions:
+       XGBoost score  : x.x/100
+       Autoencoder    : x.x/100
+       Critical override: YES/no
+       Rules triggered: BB_STRUCTURING, BB_HIGH_VALUE, etc.
+       Elapsed        : xx.x ms
+
+  3. ACTION RECOMMENDATION:
+     LOW      → "No action required. Transaction appears normal."
+     MEDIUM   → "Flag for Level-1 analyst review within 24 hours."
+     HIGH     → "Escalate to senior analyst. Consider temporary freeze."
+     CRITICAL → "BLOCK transaction immediately. File SAR. Notify MLRO."
+
+  4. SHAP WATERFALL CHART:
+     Top 5 features that influenced this specific transaction's score.
+     Red bars = features that pushed the score UP (increase risk)
+     Green bars = features that pushed the score DOWN (decrease risk)
+     This explains WHY the transaction got this score.
+
+CODE BREAKDOWN:
+
+  def on_score(_):
+  ↳ This function is called when the button is clicked.
+    It assembles the txn dict from widget values, calls scorer.score_transaction(),
+    and renders the outputs.
+
+  cp_risk = COUNTRY_RISK.get(w_receiver.value, 0.5)
+  is_intl = int(w_sender.value != w_receiver.value)
+  ↳ Maps receiver country to risk score.
+    Sets is_international based on whether countries differ.
+
+  txn = {'txn_amount': float(w_amount.value), 'txn_type': pay_type, ...}
+  result = scorer.score_transaction(txn)
+  ↳ The entire pipeline (scale → features → XGB → AE → rules → ensemble)
+    runs in this single call.
+
+  btn.on_click(on_score)
+  display(widgets.VBox([...]))
+  ↳ Registers the click handler and displays the widget UI.
+
+
+────────────────────────────────────────────────────────────────────────────
+CELL 21 — Batch Demo: Score 5 Example Transactions
+────────────────────────────────────────────────────────────────────────────
+
+TYPE: Code cell
+
+WHAT IT DOES:
+  Scores 5 pre-defined transactions without any user interaction.
+  Great for quickly verifying the model works correctly across different
+  risk scenarios.
+
+THE 5 TRANSACTIONS:
+
+  TRANSACTION 1 — Normal ACH domestic:
+    Amount:     £500
+    Type:       ACH (automated bank transfer)
+    Countries:  UK → UK (domestic)
+    Risk flags: none
+    Expected:   LOW (TRS < 30)
+    Why:        Small domestic payment, no suspicious features.
+
+  TRANSACTION 2 — Structuring (cash just below £10k):
+    Amount:     £9,400
+    Type:       Cash Deposit
+    Countries:  UK → UK (domestic)
+    Risk flags: none
+    Expected:   MEDIUM or HIGH
+    Why:        Amount triggers below_ctr_threshold feature.
+                BB_STRUCTURING rule may fire.
+                Cash deposit adds risk.
+
+  TRANSACTION 3 — High-risk international wire:
+    Amount:     £45,000
+    Type:       Cross-border wire
+    Countries:  UK → Pakistan (risk=0.80)
+    Risk flags: geo_mismatch = True
+    Expected:   HIGH or CRITICAL
+    Why:        Large amount + highest-risk country + is_international + geo_mismatch.
+
+  TRANSACTION 4 — PEP customer + VPN + new device:
+    Amount:     £8,000
+    Type:       Credit Card
+    Countries:  UK → UAE (risk=0.70)
+    Risk flags: is_pep=True, geo_mismatch=True, new_device=True, vpn_flag=True
+    Expected:   HIGH or CRITICAL
+    Why:        Politically Exposed Person + multiple suspicious device/geo signals.
+
+  TRANSACTION 5 — Sanctioned counterparty:
+    Amount:     £1,000  (small amount — doesn't matter)
+    Type:       ACH
+    Countries:  UK → UK (domestic)
+    Risk flags: is_sanctioned = True
+    Expected:   CRITICAL (TRS ≥ 80 forced by override)
+    Why:        BB_SANCTIONS rule fires → critical_override=True → TRS forced to ≥ 80.
+
+CODE BREAKDOWN:
+
+  for i, ex in enumerate(examples, 1):
+      desc = ex.pop('desc')   ← remove description from txn dict
+      ex.update({'transaction_id': f'DEMO-{i:03d}', ...})
+      r = scorer.score_transaction(ex)
+  ↳ Loops through all 5 examples, scores each, prints results.
+
+  print(f'{i:<3} {desc:<40} {r.trs_score:>5.1f} {r.band:<10} {rules:<35} {r.elapsed_ms:>5.1f}')
+  ↳ Single line per transaction showing: #, description, TRS score, band,
+    rules triggered, and milliseconds elapsed.
+
+EXPECTED OUTPUT:
+  #   Description                              TRS   Band       Rules Triggered                    ms
+  ─────────────────────────────────────────────────────────────────────────────────────────────────────
+  1   Normal ACH domestic                      5.2   LOW        none                               15.3
+  2   Structuring — cash just below £10k      42.1   MEDIUM     BB_STRUCTURING                     12.8
+  3   High-risk international wire            68.7   HIGH       BB_HIGH_VALUE, BB_INTERNATIONAL    14.1
+  4   PEP customer + VPN + new device         72.4   HIGH       BB_PEP, BB_UNUSUAL_HOUR            13.9
+  5   SANCTIONED counterparty → critical      80.0   CRITICAL   BB_SANCTIONS                       11.2
+
+
+================================================================================
+PART 6 — FULL EXECUTION TIMELINE
+================================================================================
+
+Total estimated time (CPU, no GPU):
+
+  Cell 1  — Title (markdown)        → instant (no execution)
+  Cell 2  — Drive + Unzip           → 30–60 seconds (depends on zip size)
+  Cell 3  — Install packages        → 2 minutes (120 seconds)
+              with INSTALL_SDV=True → 12 minutes
+  Cell 4  — Import modules          → 5–10 seconds
+  Cell 5  — Provide CSV path        → instant
+  Cell 6  — Stage 0: CSV → Parquet  → 20–40 seconds
+  Cell 7  — Stage 1: Load & validate → 10 seconds
+  Cell 8  — Stage 2: Split + Scaler → 15–20 seconds
+  Cell 9  — Stage 3: CTGAN          → 5 seconds (skipped) OR 30 minutes (enabled)
+  Cell 10 — Stage 4: Feature Eng.   → 3–5 minutes (1M rows × 41 features)
+  Cell 11 — Stage 5: XGBoost        → 2 minutes (default) OR 15 minutes (Optuna)
+  Cell 12 — Stage 6: Autoencoder    → 5–8 minutes (CPU) OR 1 minute (GPU T4)
+  Cell 13 — Stage 7: Ensemble       → 1 minute (scipy optimizer)
+  Cell 14 — Confusion matrix        → 30 seconds
+  Cell 15 — Evaluation plots        → 1–2 minutes (SHAP computation on 500 samples)
+  Cell 16 — Rule engine eval        → 1 minute (1000 transactions)
+  Cell 17 — Save summary            → 5 seconds
+  Cell 18 — Section header          → instant (markdown)
+  Cell 19 — Load scorer             → 10 seconds
+  Cell 20 — Live widget             → instant (displays immediately)
+  Cell 21 — Batch demo              → 5–10 seconds
+
+  TOTAL (default settings, CPU): ~25–35 minutes
+  TOTAL (with Optuna, CPU):      ~45–55 minutes
+  TOTAL (with CTGAN, CPU):       ~65–75 minutes
+  TOTAL (GPU T4, all enabled):   ~25–35 minutes
+
+
+================================================================================
+PART 7 — OUTPUT REFERENCE
+================================================================================
+
+METRICS TO EXPECT FOR A WELL-TRAINED MODEL:
+
+  XGBoost (test set):
+    ROC-AUC  : 0.93 – 0.98   (higher = better, 1.0 = perfect)
+    PR-AUC   : 0.60 – 0.85   (much harder metric due to imbalance)
+    Recall   : ≥ 0.90         (catch ≥ 90% of suspicious transactions)
+    Precision: 0.30 – 0.60    (some false alarms are acceptable)
+
+  Autoencoder (test set):
+    PR-AUC   : 0.10 – 0.30   (lower — velocity features are 0 in this dataset)
+    ROC-AUC  : 0.55 – 0.75
+
+  Ensemble (test set):
+    PR-AUC   : 0.65 – 0.88   (should be similar to or better than XGBoost alone)
+    ROC-AUC  : 0.93 – 0.98
+
+  Calibrated weights (typical):
+    XGBoost    : 0.70 – 0.80   (dominant contributor)
+    Autoencoder: 0.05 – 0.15   (limited due to velocity feature issue)
+    Rules      : 0.10 – 0.25
+
+  SHAP top features (typical order):
+    1. below_ctr_threshold
+    2. txn_amount
+    3. counterparty_country_risk
+    4. is_sanctioned
+    5. txn_count_24h
+
+
+================================================================================
+PART 8 — TOGGLES & CONFIGURATION CHEAT-SHEET
+================================================================================
+
+TOGGLE LOCATION → EFFECT:
+
+  Cell 3:  INSTALL_SDV = False → True     Enables CTGAN (adds ~10 min install)
+  Cell 9:  SKIP_CTGAN  = True  → False    Runs CTGAN (adds ~30 min training)
+  Cell 11: SKIP_OPTUNA = True  → False    Runs Optuna (adds ~15 min tuning)
+
+PATH TO UPDATE IF YOUR FILES ARE IN A SUBFOLDER:
+
+  Cell 2, line:  ZIP_PATH = '/content/drive/MyDrive/TRS_MODEL.zip'
+  Cell 5, line:  CSV_PATH = '/content/drive/MyDrive/Dataset.csv'
+
+  Example if you have a folder called "AML" in Drive:
+    ZIP_PATH = '/content/drive/MyDrive/AML/TRS_MODEL.zip'
+    CSV_PATH = '/content/drive/MyDrive/AML/Dataset.csv'
+
+CONFIG.YAML KEY SETTINGS (in project folder):
+
+  data:
+    train_frac: 0.70    ← 70% training split
+    val_frac:   0.15    ← 15% validation split
+    # test = remaining 15%
+
+  xgboost:
+    optuna_trials: 30   ← number of Bayesian search trials
+    cv_splits:     5    ← TimeSeriesSplit folds
+    early_stopping_rounds: 20
+
+  autoencoder:
+    epochs:   200       ← max training epochs
+    patience: 10        ← early stopping patience
+    enc_dims: [64,32,16,8]
+
+  ctgan:
+    epochs:     300
+    batch_size: 500
+    synthetic_ratio: 0.01  ← generate 1% of training rows as synthetic
+
+  ensemble:
+    critical_override_score: 80   ← min TRS score when BB_SANCTIONS fires
+    initial_weights:
+      xgb:   0.75
+      ae:    0.05
+      rules: 0.20
+
+  serving:
+    score_timeout_ms: 100   ← warning if scoring takes > 100ms
+
+
+================================================================================
+  END OF GUIDE
+  TRS_Full_Colab_Explained.txt
+================================================================================

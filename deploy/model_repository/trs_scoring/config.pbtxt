@@ -1,0 +1,62 @@
+name: "trs_scoring"
+backend: "python"
+
+# Maximum batch size (0 = disable dynamic batching)
+max_batch_size: 128
+
+input [
+  {
+    name: "features"
+    data_type: TYPE_FP32
+    dims: [ 41 ]
+  },
+  {
+    name: "rule_score"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+    optional: true
+  },
+  {
+    name: "critical_override"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+    optional: true
+  }
+]
+
+output [
+  {
+    name: "trs_score"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+  },
+  {
+    name: "band"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  },
+  {
+    name: "xgb_prob"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+  },
+  {
+    name: "ae_score"
+    data_type: TYPE_FP32
+    dims: [ 1 ]
+  }
+]
+
+# Dynamic batching — queue requests up to 10ms for better GPU utilisation
+dynamic_batching {
+  preferred_batch_size: [ 8, 32, 64 ]
+  max_queue_delay_microseconds: 10000
+}
+
+# CPU-only instance; change kind to KIND_GPU for GPU
+instance_group [
+  {
+    count: 2
+    kind: KIND_CPU
+  }
+]

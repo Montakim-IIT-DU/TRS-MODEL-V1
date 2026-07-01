@@ -1,0 +1,18 @@
+# Requirements for ONNX export and Triton client
+# Run: pip install -r deploy/requirements_triton.txt
+
+# ONNX export
+onnxruntime>=1.17.0
+skl2onnx>=1.16.0
+onnxmltools>=1.12.0
+
+# Triton HTTP client
+tritonclient[http]>=2.40.0
+
+# Already in your environment (listed for reference)
+# torch
+# xgboost
+# numpy
+# pandas
+# joblib
+# requests

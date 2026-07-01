@@ -1,0 +1,249 @@
+paths:
+  raw_data: data/raw/transactions_labelled.parquet
+  processed_dir: data/processed
+  synthetic_dir: data/synthetic
+  models_dir: models
+  mlruns_dir: sqlite:///mlruns.db
+  logs_dir: logs
+
+data:
+  total_rows: 2_000_000
+  suspicious_min_ratio: 0.0003   # 0.03%
+  suspicious_max_ratio: 0.001    # 0.1%
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15
+  random_seed: 42
+
+ctgan:
+  epochs: 300
+  batch_size: 500
+  synthetic_ratio: 0.10           # 10% of training set size
+  fpd_threshold: 0.75
+  discriminator_auroc_threshold: 0.75
+  max_retries: 3                  # retrain attempts if Gate 1/2 fail, before falling back
+  retry_epoch_step: 150           # extra epochs added on each retry
+  hard_stop_on_quality_gate_failure: true  # raise instead of silently using a
+                                            # sub-threshold sample after retries
+                                            # are exhausted (set false for dev runs
+                                            # with too little data to ever pass)
+  min_unique_row_ratio: 0.90      # mode-collapse guard: min fraction of unique rows
+  min_std_ratio: 0.15             # mode-collapse guard: min fake_std/real_std per column
+  max_collapsed_col_frac: 0.30    # mode-collapse guard: max fraction of columns allowed below min_std_ratio
+  typologies:
+    structuring:
+      filters: [below_ctr_threshold, structuring_pattern]
+    layering:
+      filters: [rapid_movement_flag, cycle_flag]
+    high_risk_wire:
+      country_risk_min: 0.7
+
+features:
+  n_total: 41
+  groups:
+    amount: [txn_amount, amount_log, amount_vs_avg_ratio, amount_percentile, is_round_amount]
+    threshold: [below_ctr_threshold, above_ctr_threshold, structuring_pattern]
+    temporal: [hour_of_day, is_weekend, is_unusual_hour, days_since_last_txn]
+    velocity: [txn_count_24h, txn_count_7d, txn_count_30d, velocity_change_ratio, rapid_movement_flag]
+    counterparty: [counterparty_country_risk, is_sanctioned, is_new_counterparty, is_cash_counterparty, cp_diversity_ratio]
+    context: [txn_type_encoded, is_cash, is_international, crs_score, band_encoded, is_pep]
+    graph: [out_degree, in_degree, pagerank, betweenness, clustering, cycle_flag, high_risk_neighbours]
+    geo_device: [geo_mismatch, impossible_travel, new_device, ip_risk, vpn_flag, channel_switch]
+
+xgboost:
+  optuna_trials: 80
+  cv_splits: 5
+  cv_gap: 1000
+  early_stopping_rounds: 20
+  seed: 42
+  search_space:
+    n_estimators: [100, 600]
+    max_depth: [3, 8]
+    learning_rate: [0.01, 0.3]
+    subsample: [0.6, 1.0]
+    colsample_bytree: [0.6, 1.0]
+    scale_pos_weight: [5, 50]
+    gamma: [0.0, 1.0]
+    reg_alpha: [0.0, 1.0]
+    reg_lambda: [0.5, 5.0]
+
+autoencoder:
+  architecture: [41, 64, 32, 16, 8]  # encoder dims (decoder mirrors)
+  dropout: 0.15
+  lr: 0.001
+  weight_decay: 0.00001
+  patience: 10
+  max_epochs: 200
+  batch_size: 512
+  anomaly_percentile: 99
+
+ensemble:
+  initial_weights:
+    xgb: 0.45
+    ae: 0.30
+    rules: 0.25
+  bands:
+    low_max: 30
+    medium_max: 55
+    high_max: 75
+    # >75 = CRITICAL
+  critical_override_score: 80
+
+# -----------------------------------------------------------------------
+# Bangladesh Bank (BB) AML Monitoring Indicators — 29 typologies
+# All monetary thresholds in BDT (Bangladeshi Taka).
+# Source: BB_Monitoring_indicators_V4 / Southeast Bank PLC.
+# -----------------------------------------------------------------------
+rules:
+  currency: BDT
+  CTR_threshold_bdt: 1000000        # 10 Lakh BDT — Cash Transaction Report threshold
+  structuring_low_bdt: 900000       # 9 Lakh BDT — lower bound of structuring band
+
+  # BB01 — Splitting of cash deposits just below BDT 10L in multiple accounts
+  BB01_count_month: 3               # accumulates >2 times in a month (>= 3 to trigger)
+
+  # BB02 — Sudden high-value transactions
+  BB02_max_txn_multiplier: 2.0      # > 2× previous largest txn in 6 months
+  BB02_min_hvt_amount_bdt: 2000000  # minimum qualifying amount (20 Lakh)
+  BB02_count_1d: 30                 # > 30 transactions in a single day (all individuals)
+  BB02_count_7d: 30                 # >= 30 in 7 calendar days (specific customer types)
+  BB02_weekly_amount_bdt: 2000000   # with total >= 20 Lakh in that 7-day window
+  BB02_velocity_pct: 2.0            # > 200% of 6-month avg monthly count
+  BB02_velocity_min_count: 20       # with min 20 txns in a single day
+
+  # BB03 — Unusual or repetitive donations
+  BB03_monthly_bdt: 2000000         # donations > 20 Lakh/month
+  BB03_count: 5                     # OR frequency > 5
+
+  # BB04 — Clustered small transactions (possible smurfing avoidance)
+  BB04_amount_bdt: 10000            # each txn below 10K BDT
+  BB04_counterparty_count: 10       # >= 10 different counterparties in one day
+
+  # BB05 — Quick withdrawals after deposits
+  BB05a_same_day_weekly_count: 5    # same-day withdrawals/transfers >= 5 times in a week
+  BB05b_withdrawal_pct: 0.90        # >= 90% withdrawal of credited amount next day
+  BB05b_count_in_10d: 5             # for >= 5 occurrences within 10 days
+
+  # BB06 — Smurfing patterns (fragmented multi-branch online deposits)
+  BB06_deposit_min_bdt: 100000      # each deposit > 1 Lakh BDT
+  BB06_count_1d: 5                  # >= 5 times from different branches in one day
+
+  # BB07 — Suspicious withdrawal timing (10 PM – 6 AM)
+  BB07_late_start: 22               # 10 PM (hour >= 22)
+  BB07_late_end: 6                  # 6 AM  (hour <= 5)
+  BB07_count_1d: 5                  # >= 5 such transactions in the same day
+
+  # BB08 — Crypto-like behavior (keyword in transaction description)
+  BB08_keywords: [crypto, bitcoin, btc, ethereum, eth, usdt, tether, binance, coinbase,
+                  blockchain, wallet, defi, nft, altcoin, litecoin, monero, ripple, xrp]
+
+  # BB09 — Early high transactions (account < 30 days old)
+  BB09_new_account_days: 30         # account age threshold
+  BB09_single_txn_bdt: 1000000      # single txn > 10 Lakh BDT
+  BB09_aggregate_bdt: 2000000       # OR cumulative >= 20 Lakh BDT
+  BB09_min_count: 10                # with >= 10 transactions
+
+  # BB10 — Cheque bounce (5 bounces in same account in one day)
+  BB10_bounce_count_1d: 5
+
+  # BB11 — Account freezing/suspension (any txn in frozen account)
+  # No threshold — any transaction in a frozen account is critical
+
+  # BB12 — Proprietorship account: >30 txns totalling >= 20 Lakh in one day
+  BB12_count_1d: 30
+  BB12_daily_amount_bdt: 2000000
+
+  # BB13 — Transaction Profile (TP) violation
+  BB13a_multiplier: 3.0             # txn > 3× declared TP limit
+  BB13a_count_month: 2              # occurring >= 2 times in a month
+  BB13b_multiplier: 2.0             # monthly total > 2× declared TP limit
+  BB13b_count_3m: 2                 # > 2 times in 3 months
+
+  # BB14 — A/c-to-A/c transfers from unrelated parties then withdrawal
+  BB14_sender_count_5d: 20          # > 20 inbound transfers in 5 days
+  BB14_withdrawal_pct: 0.80         # followed by >= 80% withdrawal
+
+  # BB15 — High-value txns with high ML-risk country
+  BB15_individual_min_bdt: 500000   # > 5 Lakh for individuals
+  BB15_non_individual_min_bdt: 1000000  # > 10 Lakh for non-individuals
+  BB15_country_risk_min: 0.7
+
+  # BB16 — Frequent low cash deposits or withdrawals
+  BB16_max_amount_bdt: 100000       # each txn <= 1 Lakh BDT
+  BB16_count_30d: 20                # > 20 times in 30 days (individuals)
+
+  # BB17 — Many-to-one fund transfer
+  BB17_max_amount_bdt: 100000       # each deposit/withdrawal <= 1 Lakh BDT
+  BB17_count_30d: 20                # > 20 inbound transfers in 30 days
+
+  # BB18 — One-to-many fund transfer
+  BB18_recipient_count: 5           # > 5 unique recipients
+  BB18_individual_min_bdt: 500000   # aggregate >= 5 Lakh (individuals)
+  BB18_proprietor_min_bdt: 1000000  # aggregate >= 10 Lakh (proprietors)
+
+  # BB19 — Repeated small cash deposits then ATM withdrawals in different location
+  BB19_min_bdt: 5000                # cash deposit between 5K
+  BB19_max_bdt: 50000               # and 50K BDT
+  BB19_count_3d: 5                  # > 5 times in 3 days, followed by geo-mismatch ATM withdrawal
+
+  # BB20 — High-value transactions by high-risk customers
+  BB20_monthly_bdt: 50000000        # > 5 Crore BDT/month (individuals/proprietors)
+
+  # BB21 — High-value cash by dealer in precious metal/stone/high-value goods
+  BB21_cash_min_bdt: 2000000        # cash txn > 20 Lakh BDT
+
+  # BB22 — High-value txns in products/services with high ML risk
+  BB22_individual_min_bdt: 500000   # > 5 Lakh (individuals)
+  BB22_non_individual_min_bdt: 1000000  # > 10 Lakh (non-individuals)
+  BB22_product_risk_min: 0.7
+
+  # BB23 — High-value activity in housewife/student/farmer/minor accounts
+  BB23_monthly_bdt: 500000          # > 5 Lakh/month
+  BB23_account_types: [student, housewife, farmer, minor]
+
+  # BB24 — High-value cash withdrawals or deposits in a month
+  BB24_monthly_cash_bdt: 10000000   # > 1 Crore BDT in a month (individual/proprietorship)
+
+  # BB25 — High-value cash deposits in staff accounts
+  BB25_cash_30d_bdt: 500000         # >= 5 Lakh BDT within 30 days
+
+  # BB26 — High-value pay order parked for long period
+  BB26_pct_of_turnover: 0.30        # PO amount >= 30% of annual turnover
+  BB26_parked_days: 180             # unutilized >= 6 months
+  BB26_parked_count: 3              # OR >= 3 unexecuted POs within 30 days
+
+  # BB27 — Customer changes static data frequently
+  BB27_change_count_2m: 3           # >= 3 times in 2 months
+
+  # BB28 — High-value txn in dormant account (within 30 days of reactivation)
+  BB28_individual_min_bdt: 500000   # > 5 Lakh (individual)
+  BB28_proprietor_min_bdt: 1000000  # > 10 Lakh (proprietorship)
+
+  # BB29 — Round-tripping / circular transactions
+  BB29_tolerance: 0.10              # return amount within 10% of outgoing amount
+  BB29_window_days: 7               # funds return within 7 days
+
+  # Sanctions check (FATF/UN/OFAC — always critical, overrides all)
+  SANCTIONS_critical: true
+
+  # Rules that force ensemble TRS >= 80 when triggered
+  critical_rules: [BB01, BB11, BB29, BB_SANCTIONS]
+
+serving:
+  kafka_topic: bank.transactions
+  kafka_bootstrap: localhost:9092
+  kafka_group: trs_scorer
+  redis_host: localhost
+  redis_port: 6379
+  redis_db: 0
+  redis_ttl_days: 90
+  postgres_url: postgresql://trs_user:trs_pass@localhost:5432/trs_db
+  score_timeout_ms: 100
+
+monitoring:
+  drift_psi_threshold: 0.2
+  drift_feature_count: 3
+  fairness_fpr_warn: 1.25
+  fairness_fpr_suspend: 2.0
+  retrain_decision_trigger: 500
+  retrain_pr_auc_drop_max: 0.02

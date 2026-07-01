@@ -1,0 +1,35 @@
+version: "3.9"
+
+services:
+  triton:
+    image: nvcr.io/nvidia/tritonserver:24.01-py3
+    container_name: trs_triton
+    ports:
+      - "8000:8000"   # HTTP  — POST /v2/models/trs_scoring/infer
+      - "8001:8001"   # gRPC
+      - "8002:8002"   # Prometheus metrics
+    volumes:
+      - ./model_repository:/models:ro   # read-only mount
+    command: >
+      tritonserver
+      --model-repository=/models
+      --log-verbose=0
+      --strict-model-config=false
+      --model-control-mode=explicit
+      --load-model=trs_scoring
+    environment:
+      - PYTHONPATH=/models
+    restart: unless-stopped
+    shm_size: "2g"
+    ulimits:
+      memlock: -1
+      stack: 67108864
+
+    # ── GPU support (uncomment if NVIDIA GPU + nvidia-container-toolkit) ──
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]

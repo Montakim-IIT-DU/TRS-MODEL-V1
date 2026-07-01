@@ -1,0 +1,78 @@
+[32m2026-06-18 11:20:10.835[0m | [1mINFO    [0m | [36m__main__[0m:[36m<module>[0m:[36m20[0m - [1mGenerating small synthetic raw dataset for validation...[0m
+[32m2026-06-18 11:20:10.835[0m | [1mINFO    [0m | [36msrc.data.generator[0m:[36mgenerate_dataset[0m:[36m55[0m - [1mGenerating 59,100 normal + 900 suspicious rows (BDT amounts)[0m
+[32m2026-06-18 11:20:11.509[0m | [1mINFO    [0m | [36m__main__[0m:[36m<module>[0m:[36m23[0m - [1mSuspicious rows: 900[0m
+[32m2026-06-18 11:20:11.511[0m | [1mINFO    [0m | [36m__main__[0m:[36m<module>[0m:[36m29[0m - [1m  structuring: 540 real rows[0m
+[32m2026-06-18 11:20:11.512[0m | [1mINFO    [0m | [36m__main__[0m:[36m<module>[0m:[36m29[0m - [1m  layering: 418 real rows[0m
+[32m2026-06-18 11:20:11.512[0m | [1mINFO    [0m | [36m__main__[0m:[36m<module>[0m:[36m29[0m - [1m  high_risk_wire: 740 real rows[0m
+[32m2026-06-18 11:20:11.519[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m161[0m - [1mGenerating 6,000 synthetic suspicious rows (2,000 per typology)[0m
+[32m2026-06-18 11:20:11.519[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m167[0m - [1m
+Training CTGAN for typology: structuring[0m
+[32m2026-06-18 11:20:11.523[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_filter_typology[0m:[36m62[0m - [1m  [structuring] 540 real suspicious rows for training[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:139: UserWarning: We strongly recommend saving the metadata using 'save_to_json' for replicability in future SDV versions.
+  warnings.warn(
+[32m2026-06-18 11:21:12.033[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7320 (threshold 0.75)[0m
+[32m2026-06-18 11:21:12.195[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:21:12.196[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [structuring] attempt 1/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:21:44.436[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7000 (threshold 0.75)[0m
+[32m2026-06-18 11:21:44.542[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:21:44.543[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [structuring] attempt 2/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:22:21.354[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7286 (threshold 0.75)[0m
+[32m2026-06-18 11:22:21.448[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:22:21.448[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [structuring] attempt 3/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+[32m2026-06-18 11:22:21.449[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m246[0m - [33m[1m  [structuring] FAILED Gate 1/2 after 3 attempts — using best non-collapsed attempt[0m
+[32m2026-06-18 11:22:21.449[0m | [32m[1mSUCCESS [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m251[0m - [32m[1m  [structuring] Generated 2,000 synthetic rows[0m
+[32m2026-06-18 11:22:21.450[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m167[0m - [1m
+Training CTGAN for typology: layering[0m
+[32m2026-06-18 11:22:21.451[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_filter_typology[0m:[36m62[0m - [1m  [layering] 418 real suspicious rows for training[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:139: UserWarning: We strongly recommend saving the metadata using 'save_to_json' for replicability in future SDV versions.
+  warnings.warn(
+[32m2026-06-18 11:22:42.132[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7250 (threshold 0.75)[0m
+[32m2026-06-18 11:22:42.228[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:22:42.229[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [layering] attempt 1/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:23:41.060[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7010 (threshold 0.75)[0m
+[32m2026-06-18 11:23:41.381[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:23:41.381[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [layering] attempt 2/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:24:29.659[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7397 (threshold 0.75)[0m
+[32m2026-06-18 11:24:29.761[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:24:29.763[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [layering] attempt 3/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+[32m2026-06-18 11:24:29.763[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m246[0m - [33m[1m  [layering] FAILED Gate 1/2 after 3 attempts — using best non-collapsed attempt[0m
+[32m2026-06-18 11:24:29.763[0m | [32m[1mSUCCESS [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m251[0m - [32m[1m  [layering] Generated 2,000 synthetic rows[0m
+[32m2026-06-18 11:24:29.763[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m167[0m - [1m
+Training CTGAN for typology: high_risk_wire[0m
+[32m2026-06-18 11:24:29.765[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_filter_typology[0m:[36m62[0m - [1m  [high_risk_wire] 740 real suspicious rows for training[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:139: UserWarning: We strongly recommend saving the metadata using 'save_to_json' for replicability in future SDV versions.
+  warnings.warn(
+[32m2026-06-18 11:26:24.340[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7116 (threshold 0.75)[0m
+[32m2026-06-18 11:26:24.844[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:26:24.851[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [high_risk_wire] attempt 1/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:28:53.607[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7424 (threshold 0.75)[0m
+[32m2026-06-18 11:28:53.933[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:28:53.937[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [high_risk_wire] attempt 2/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+C:\Users\LENOVO\AppData\Local\Programs\Python\Python313\Lib\site-packages\sdv\single_table\base.py:183: FutureWarning: The 'SingleTableMetadata' is deprecated. Please use the new 'Metadata' class for synthesizers.
+  warnings.warn(DEPRECATION_MSG, FutureWarning)
+[32m2026-06-18 11:34:59.038[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate1_quality[0m:[36m71[0m - [1m    Gate 1 FPD quality score: 0.7439 (threshold 0.75)[0m
+[32m2026-06-18 11:34:59.127[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate2_discriminator[0m:[36m88[0m - [1m    Gate 2 discriminator AUROC: 1.0000 (must be < 0.75)[0m
+[32m2026-06-18 11:34:59.128[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m234[0m - [33m[1m  [high_risk_wire] attempt 3/3: Gate1=FAIL Gate2=FAIL — retraining[0m
+[32m2026-06-18 11:34:59.128[0m | [33m[1mWARNING [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m246[0m - [33m[1m  [high_risk_wire] FAILED Gate 1/2 after 3 attempts — using best non-collapsed attempt[0m
+[32m2026-06-18 11:34:59.128[0m | [32m[1mSUCCESS [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m251[0m - [32m[1m  [high_risk_wire] Generated 2,000 synthetic rows[0m
+[32m2026-06-18 11:34:59.128[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_gate3_coverage[0m:[36m118[0m - [1m    Gate 3 typology coverage: {'layering', 'high_risk_wire', 'structuring'}[0m
+[32m2026-06-18 11:34:59.129[0m | [32m[1mSUCCESS [0m | [36msrc.data.synthetic[0m:[36mrun[0m:[36m262[0m - [32m[1mTotal synthetic rows: 6,000[0m
+[32m2026-06-18 11:35:00.081[0m | [1mINFO    [0m | [36msrc.data.synthetic[0m:[36m_save[0m:[36m277[0m - [1mSynthetic data saved to data\synthetic[0m
+[32m2026-06-18 11:35:00.082[0m | [32m[1mSUCCESS [0m | [36m__main__[0m:[36m<module>[0m:[36m36[0m - [32m[1mDONE in 888.6s — synthetic rows: 6000[0m
+[32m2026-06-18 11:35:00.083[0m | [32m[1mSUCCESS [0m | [36m__main__[0m:[36m<module>[0m:[36m37[0m - [32m[1mColumns: ['txn_amount', 'account_age_days', 'is_dormant', 'is_frozen', 'tp_monthly_limit', 'is_staff_account', 'is_precious_metal_dealer', 'annual_turnover']...[0m

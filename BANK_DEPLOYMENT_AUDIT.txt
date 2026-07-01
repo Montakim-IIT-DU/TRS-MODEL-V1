@@ -1,0 +1,580 @@
+================================================================================
+  TRS MODEL — BANK DEPLOYMENT AUDIT
+  Complete gap analysis for real banking production deployment
+================================================================================
+  Audited files : all 35 Python files + config.yaml
+  Date          : 2026-06-17
+  Verdict       : NOT YET READY — specific gaps listed below by severity
+================================================================================
+
+LEGEND
+  [RED]    Must fix before ANY bank deployment — security or correctness risk
+  [YELLOW] Must fix before go-live — production reliability risk
+  [BLUE]   Fix within 3 months of go-live — compliance and operational risk
+  [OK]     Already industry-grade — no action needed
+
+
+================================================================================
+RED — CRITICAL: Security & Correctness  (7 issues)
+================================================================================
+
+RED-1  NO AUTHENTICATION ON THE API  (api/app.py line 33)
+---------------------------------------------------------------
+Current code:
+  app.add_middleware(CORSMiddleware, allow_origins=["*"], ...)
+
+This means ANY machine on the network can call:
+  POST /score          — score any transaction
+  POST /feedback       — inject false officer outcomes
+  GET  /drift/check    — probe your model internals
+
+What to add:
+  Option A : API Key header (simplest)
+    from fastapi.security import APIKeyHeader
+    api_key_header = APIKeyHeader(name="X-API-Key")
+    @app.post("/score")
+    def score(req, key=Depends(api_key_header)): ...
+
+  Option B : OAuth2 / JWT (bank standard)
+    Integrate with the bank's existing Identity Provider (LDAP/Active Directory)
+    Use python-jose + passlib for JWT validation
+
+  Also restrict CORS:
+    allow_origins=["https://cbs.yourbankdomain.com"]  # not ["*"]
+
+----------------------------------------------------------------------
+
+RED-2  HARDCODED CREDENTIALS IN config.yaml  (line 231)
+---------------------------------------------------------------
+Current code:
+  postgres_url: postgresql://trs_user:trs_pass@localhost:5432/trs_db
+
+Anyone who can read config.yaml has database access.
+Also: Redis has NO password. Kafka has NO SASL/TLS.
+
+What to do:
+  1. Use environment variables, not config files:
+     postgres_url: "${TRS_POSTGRES_URL}"  # read from env at startup
+
+  2. Or use a secrets manager:
+     AWS Secrets Manager, HashiCorp Vault, Azure Key Vault
+
+  3. Redis: set requirepass in redis.conf
+  4. Kafka: configure SASL_SSL authentication
+  5. NEVER commit config.yaml with real credentials to git
+
+----------------------------------------------------------------------
+
+RED-3  TRAINING vs SERVING FEATURE MISMATCH  (cash_withdrawal vs withdrawal)
+---------------------------------------------------------------
+During training (csv_adapter.py line 112):
+  is_cash = txn_type.isin(["cash_deposit", "cash_withdrawal"])
+  → "cash withdrawal" in IBM dataset → is_cash = 1
+
+During serving (onnx_server.py line 188):
+  is_cash = int(tt in ("cash_in", "cash_out"))
+  → "withdrawal" in UI → is_cash = 0
+  → "cash_withdrawal" from core banking → maps to "other" (6) in TXN_TYPE_MAP
+
+Result: The model was trained with is_cash=1 for cash withdrawals.
+At serving time, real cash withdrawal transactions get is_cash=0.
+This silently underscores cash-based structuring transactions.
+
+What to fix:
+  In _build_features() (onnx_server.py), update:
+    is_cash = int(tt in ("cash_in", "cash_out", "cash_deposit", "cash_withdrawal"))
+
+  And update TXN_TYPE_MAP to match training:
+    TXN_TYPE_MAP = {
+        "cash_deposit": 0, "cash_withdrawal": 1,
+        "wire": 2, "ach": 3,
+        "cash_in": 0, "cash_out": 1,   # aliases
+        "deposit": 0, "withdrawal": 2,  # electronic
+        "transfer": 3, "other": 4
+    }
+
+  Also audit FeatureEngineer (src/features/engineer.py) to confirm
+  txn_type_encoded values match exactly.
+
+----------------------------------------------------------------------
+
+RED-4  NO HTTPS / TLS
+---------------------------------------------------------------
+Currently: all traffic (scores, officer feedback, transaction data) is HTTP.
+
+In a bank, transaction data is PII + financial data.
+Bank of England, Bangladesh Bank, RBI — all require encrypted transport.
+
+What to do:
+  Production setup: Nginx in front of uvicorn with TLS certificate
+  Minimum: use Let's Encrypt (free) or bank's internal PKI cert
+
+  Nginx config snippet:
+    server {
+      listen 443 ssl;
+      ssl_certificate /etc/ssl/certs/trs.crt;
+      ssl_certificate_key /etc/ssl/private/trs.key;
+      location / { proxy_pass http://127.0.0.1:8001; }
+    }
+
+----------------------------------------------------------------------
+
+RED-5  GRAPH FEATURES ARE ZEROS AT SERVING (7 of 41 features)
+---------------------------------------------------------------
+Features: out_degree, in_degree, pagerank, betweenness, clustering,
+          high_risk_neighbours, amount_percentile
+
+The model was trained with real transaction graph features
+(computed from the full 2M-row IBM dataset using NetworkX).
+
+At serving time, redis_cache.py stores:
+  "out_degree": 0, "in_degree": 0, "pagerank": 0.0,
+  "betweenness": 0.0, "clustering": 0.0
+
+These default to 0 for every new customer. The model was never
+trained on a dataset where 7 features were permanently 0.
+This is 17% of the feature vector being wrong.
+
+What to do (two options):
+  Option A (Simple): Remove these 7 features from the model.
+    Retrain XGBoost on 34 features. Lower PR-AUC but honest.
+
+  Option B (Correct): Build a graph microservice.
+    Use a graph DB (Neo4j) or networkX computed nightly.
+    Redis stores per-customer centrality scores, updated daily.
+    This is the industry-standard approach.
+
+----------------------------------------------------------------------
+
+RED-6  AUTOENCODER FEATURES ARE NOT SCALED AT /score ENDPOINT
+---------------------------------------------------------------
+File: deploy/onnx_server.py, function _build_features()
+
+The AE was trained on StandardScaler-normalised features.
+The /score endpoint uses _build_features() which:
+  - Applies scaler to `txn_amount` column ONLY (line 190-195)
+  - Does NOT scale the other 18 continuous columns
+
+So the AE receives raw unscaled values. A txn_amount of 960,000
+becomes 13.77 (log-scaled) but the scaler was fitted to normalise
+across all 19 continuous columns together.
+
+This is why AE anomaly scores cluster near 1.0 for everything.
+
+What to fix:
+  In _build_features(), apply the full scaler to all 19 CONTINUOUS_COLS
+  before building the feature vector. The scaler_cols list in
+  models/scaler.pkl tells you exactly which 19 columns to scale.
+
+----------------------------------------------------------------------
+
+RED-7  NO AUDIT LOG — EVERY SCORE MUST BE STORED
+---------------------------------------------------------------
+Currently:
+  - api/app.py /score endpoint: scores a transaction, returns result, DOES NOT save to DB
+  - kafka_consumer.py: saves scores to trs_scores table (good)
+  - If using the REST API directly (bank's CBS calling /score), no DB record is created
+
+Bangladesh Bank AML Guidelines require every risk decision to be logged
+with timestamp for at least 5 years.
+
+What to fix in api/app.py:
+  @app.post("/score")
+  def score_transaction(req: TransactionRequest, bg: BackgroundTasks):
+      result = _scorer.score_transaction(req.model_dump())
+      bg.add_task(_save_score_to_db, req.transaction_id, req.customer_id, result)
+      return result.to_dict()
+
+  def _save_score_to_db(txn_id, cust_id, result):
+      # INSERT INTO trs_scores ...
+
+
+================================================================================
+YELLOW — HIGH: Production Reliability  (8 issues)
+================================================================================
+
+YELLOW-1  KAFKA CONSUMER USES AUTO-COMMIT (data loss on failure)
+---------------------------------------------------------------
+File: kafka_consumer.py line 106
+  enable_auto_commit=True
+
+If the consumer crashes after Kafka commits the offset but BEFORE
+the score is written to PostgreSQL, that transaction is lost forever.
+The bank will have no record of its risk score.
+
+Fix:
+  enable_auto_commit=False
+  # In the message loop:
+  result = self.scorer.score_transaction(txn)
+  self._write_score(...)      # write to DB first
+  self._consumer.commit()     # THEN commit Kafka offset
+
+----------------------------------------------------------------------
+
+YELLOW-2  SINGLE POSTGRESQL CONNECTION (will bottleneck at scale)
+---------------------------------------------------------------
+File: kafka_consumer.py uses self._conn — one connection for everything.
+Under 1000+ TPS, this single connection will be the bottleneck.
+
+Fix:
+  Use SQLAlchemy with connection pool:
+    from sqlalchemy import create_engine
+    engine = create_engine(url, pool_size=20, max_overflow=10)
+
+  Or deploy pgBouncer in front of PostgreSQL.
+
+----------------------------------------------------------------------
+
+YELLOW-3  NO DEAD LETTER QUEUE FOR FAILED TRANSACTIONS
+---------------------------------------------------------------
+If scoring fails (model error, DB error), the transaction is silently dropped.
+The bank has no way to know a transaction was not scored.
+
+Fix:
+  Create a Kafka "dead_letter" topic:
+    On scoring failure → publish to "bank.transactions.dlq"
+    Alert compliance team to review DLQ daily
+
+----------------------------------------------------------------------
+
+YELLOW-4  TRANSACTION ID NOT UNIQUE IN trs_scores TABLE
+---------------------------------------------------------------
+File: kafka_consumer.py line 117 — no ON CONFLICT clause.
+
+If a transaction is retried (Kafka delivery guarantee), it gets
+TWO rows in trs_scores with different timestamps but same transaction_id.
+This breaks audit trail reconciliation.
+
+Fix:
+  ALTER TABLE trs_scores ADD UNIQUE (transaction_id);
+
+  Change INSERT to:
+    INSERT INTO trs_scores (...) VALUES (...) ON CONFLICT (transaction_id) DO NOTHING
+
+----------------------------------------------------------------------
+
+YELLOW-5  MLflow USES SQLITE — CANNOT HANDLE CONCURRENT WRITES
+---------------------------------------------------------------
+File: config.yaml line 7
+  mlruns_dir: sqlite:///mlruns.db
+
+SQLite locks the entire database on write. If two training jobs run
+simultaneously, one will fail with "database is locked".
+
+Fix:
+  Set up a proper MLflow tracking server:
+    mlflow server \
+      --backend-store-uri postgresql://mlflow_user:pass@localhost:5432/mlflow_db \
+      --default-artifact-root s3://your-bucket/mlflow-artifacts \
+      --host 0.0.0.0 --port 5000
+
+  Update config.yaml:
+    mlruns_dir: http://localhost:5000
+
+----------------------------------------------------------------------
+
+YELLOW-6  EMERGENCY RETRAIN SKIPS CTGAN AND OPTUNA
+---------------------------------------------------------------
+File: training/retrain.py line 132:
+  run(cfg_path=cfg_path, skip_ctgan=True, skip_optuna=True)
+
+When drift is detected, the emergency retrain:
+  - Uses the OLD hyperparameters from the previous run
+  - Generates NO new synthetic data for the new distribution
+
+If drift is significant, the old hyperparameters may not be optimal
+for the new data distribution. This defeats the purpose of retraining.
+
+Fix:
+  emergency_full_retrain() should run with skip_optuna=False.
+  Budget: ~4 hours for 80 Optuna trials. Run overnight.
+
+----------------------------------------------------------------------
+
+YELLOW-7  CTGAN QUALITY GATES ARE SOFT WARNINGS (not hard stops)
+---------------------------------------------------------------
+File: src/data/synthetic.py — gate failures log warnings but continue.
+
+If FPD < 0.75 or discriminator AUROC > 0.75, bad synthetic data
+enters training, degrading model quality silently.
+
+Fix:
+  if fpd_score < self.cfg["ctgan"]["fpd_threshold"]:
+      raise RuntimeError(f"CTGAN quality FAILED for {typology}: FPD={fpd_score:.3f}")
+
+  This forces human review before bad synthetic data enters training.
+
+----------------------------------------------------------------------
+
+YELLOW-8  NO HEALTH CHECKS FOR DEPENDENCIES
+---------------------------------------------------------------
+File: api/app.py GET /health (line 101)
+  Returns: {"status": "ok", "model_loaded": ...}
+
+Does NOT check if Redis, PostgreSQL, or Kafka are reachable.
+In a bank's Kubernetes deployment, the load balancer uses the health
+endpoint to route traffic. If Redis is down but /health returns "ok",
+traffic continues to a degraded service.
+
+Fix:
+  @app.get("/health/ready")  # Kubernetes readiness probe
+  def ready():
+      checks = {}
+      checks["redis"] = _scorer.cache._use_redis or "fallback"
+      try:
+          psycopg2.connect(cfg["serving"]["postgres_url"]).close()
+          checks["db"] = "ok"
+      except:
+          checks["db"] = "FAIL"
+      return checks
+
+
+================================================================================
+BLUE — MEDIUM: Compliance & Operations  (8 issues)
+================================================================================
+
+BLUE-1  MISSING FIELDS IN TransactionRequest (api/app.py)
+---------------------------------------------------------------
+api/app.py TransactionRequest is missing these fields that
+onnx_server.py TxnReq correctly has:
+  - is_cash_counterparty
+  - rapid_movement_flag
+  - channel_switch
+  - new_device
+  - vpn_flag
+  - impossible_travel
+  - txn_count_7d, txn_count_30d
+
+Without these, the main production API (not the demo server) sends
+0 for all these fields, underscoring transactions with these signals.
+
+Fix: Add all 12 risk-signal fields to TransactionRequest in api/app.py.
+
+----------------------------------------------------------------------
+
+BLUE-2  FAIRNESS AUDIT CANNOT RUN (missing nationality column)
+---------------------------------------------------------------
+File: src/monitoring/fairness.py line 32
+  def audit(self, df, group_col="nationality")
+
+The TransactionRequest has no nationality field.
+The trs_scores table has no nationality column.
+So the monthly fairness audit that checks for FPR disparity
+across customer groups can never actually run.
+
+Fix:
+  Add nationality/customer_segment to:
+    - TransactionRequest (optional field, from KYC data)
+    - trs_scores INSERT statement
+    - Monthly fairness audit cron job
+
+----------------------------------------------------------------------
+
+BLUE-3  SHAP EXPLANATIONS NOT RETURNED IN REST API RESPONSE
+---------------------------------------------------------------
+File: src/serving/score_transaction.py line 64:
+  shap_exp = self.xgb.explain(X, top_k=5)[0]
+
+SHAP values are computed and passed to EnsembleScorer.compute_trs()
+but the API /score response does not include them in the JSON.
+
+Bangladesh Bank and most AML regulations require explainability:
+every flagged transaction must have a documented reason.
+
+Fix:
+  In api/app.py, return result.shap_explanation in the response:
+    return {**result.to_dict(), "shap_explanation": result.shap_explanation}
+
+----------------------------------------------------------------------
+
+BLUE-4  NO API VERSIONING
+---------------------------------------------------------------
+All endpoints are /score, /score/batch with no version prefix.
+
+When you update the model and add/change request fields, all bank
+systems calling the API will break.
+
+Fix:
+  app = FastAPI(root_path="/api/v1")
+  # or prefix all routes:
+  @app.post("/v1/score")
+  @app.post("/v2/score")   # when breaking changes are needed
+
+----------------------------------------------------------------------
+
+BLUE-5  NO MODEL REGISTRY OR ROLLBACK CAPABILITY
+---------------------------------------------------------------
+Models are saved as flat files: models/xgboost_model.pkl, etc.
+If a bad model is promoted by the retrain pipeline, there is no
+way to roll back to the previous version quickly.
+
+Fix (minimum viable):
+  Save models with timestamps:
+    models/xgboost_model_20260617_143200.pkl
+  Keep the last 3 versions.
+  Add a /admin/rollback endpoint that swaps the active model.
+
+Fix (industry standard):
+  Use MLflow Model Registry:
+    mlflow.register_model(model_uri, "TRS-XGBoost")
+    # Promote: mlflow models set-version-tag ...
+
+----------------------------------------------------------------------
+
+BLUE-6  NO PROMETHEUS METRICS ON MAIN API
+---------------------------------------------------------------
+Only deploy/onnx_server.py has a /health endpoint.
+api/app.py has no Prometheus metrics. You cannot monitor:
+  - Request latency per endpoint (P95, P99)
+  - Scoring throughput (TPS)
+  - Error rates
+  - CRITICAL band rate (should alert if sudden spike)
+  - Model inference time
+
+Fix:
+  pip install prometheus-fastapi-instrumentator
+  from prometheus_fastapi_instrumentator import Instrumentator
+  Instrumentator().instrument(app).expose(app)
+
+  Then set up Grafana dashboard reading from Prometheus.
+
+----------------------------------------------------------------------
+
+BLUE-7  REDIS MEMORY FALLBACK IS NOT THREAD-SAFE
+---------------------------------------------------------------
+File: redis_cache.py line 29:
+  self._memory: dict[str, dict] = {}
+
+Under concurrent requests (multiple FastAPI workers), two requests
+for the same customer can overwrite each other's history updates.
+This is a race condition.
+
+Fix:
+  import threading
+  self._lock = threading.Lock()
+  def update(self, customer_id, txn, trs_score):
+      with self._lock:
+          ...  # existing update code
+
+But the real fix is: use Redis in production. The in-memory
+fallback is for development only.
+
+----------------------------------------------------------------------
+
+BLUE-8  NO TRANSACTION AMOUNT UPPER BOUND VALIDATION
+---------------------------------------------------------------
+TransactionRequest only validates:
+  txn_amount: float = Field(..., gt=0)
+
+A malformed request with txn_amount=999999999999999 will score
+without error, returning misleading results.
+
+Fix:
+  txn_amount: float = Field(..., gt=0, le=500_000_000)  # 50 Crore BDT max
+
+
+================================================================================
+WHAT IS ALREADY INDUSTRY-GRADE (keep as-is)
+================================================================================
+
+[OK] Temporal split — no future data leakage
+[OK] StandardScaler fit on train only
+[OK] PR-AUC objective for imbalanced AML data
+[OK] TimeSeriesSplit cross-validation (5 folds, gap=1000)
+[OK] 80-trial Bayesian Optuna search
+[OK] Calibrated threshold for recall >= 0.95
+[OK] CTGAN 3-typology augmentation with quality gates (just harden them)
+[OK] Autoencoder trained on normal-only with 99th-percentile threshold
+[OK] scipy SLSQP ensemble weight calibration (data-driven, not hardcoded)
+[OK] 29 Bangladesh Bank rules (BB01-BB29) with correct BDT thresholds
+[OK] Sanctions critical override (TRS >= 80)
+[OK] SHAP TreeExplainer fitted and computed (just not returned in API)
+[OK] PSI drift monitoring with Evidently fallback
+[OK] Fairness auditor with FPR disparity check (just needs nationality data)
+[OK] Incremental retrain with PR-AUC gating (max 2% drop allowed)
+[OK] Kafka consumer with PostgreSQL persistence
+[OK] Redis customer history (90-day TTL, rolling aggregates for BB rules)
+[OK] Case deduplication (open case gets appended, not duplicated)
+[OK] Officer feedback loop → retrain trigger
+[OK] ONNX export for portable model serving
+[OK] Triton-compatible KServe v2 API
+
+
+================================================================================
+DEPLOYMENT PRIORITY ROADMAP
+================================================================================
+
+SPRINT 1 (Week 1-2) — Before showing to compliance:
+  RED-1   Add API key authentication
+  RED-2   Move credentials to environment variables
+  RED-3   Fix txn_type / is_cash mapping between training and serving
+  RED-7   Add score audit logging to the REST API
+
+SPRINT 2 (Week 3-4) — Before connecting to core banking:
+  RED-4   Add HTTPS / TLS via Nginx
+  RED-5   Build nightly graph feature computation for Redis
+  RED-6   Fix AE feature scaling in _build_features()
+  YELLOW-1 Fix Kafka manual commit (auto-commit off)
+  YELLOW-4 Add UNIQUE constraint on transaction_id in trs_scores
+  YELLOW-8 Add dependency health checks to /health
+
+SPRINT 3 (Month 2) — Before first live transactions:
+  YELLOW-2 Add PostgreSQL connection pooling
+  YELLOW-3 Add dead letter queue for failed transactions
+  YELLOW-5 Migrate MLflow to PostgreSQL backend
+  YELLOW-6 Fix emergency retrain to run Optuna
+  YELLOW-7 Harden CTGAN quality gates to hard stops
+  BLUE-1   Add missing fields to TransactionRequest
+  BLUE-3   Return SHAP explanations in API response
+  BLUE-4   Add API versioning (/v1/score)
+
+SPRINT 4 (Month 3) — Before regulatory audit:
+  BLUE-2   Wire up nationality field for fairness audit
+  BLUE-5   Add model registry and rollback capability
+  BLUE-6   Add Prometheus metrics + Grafana dashboard
+  BLUE-7   Fix Redis memory fallback thread safety
+  BLUE-8   Add transaction amount upper bound validation
+
+
+================================================================================
+INFRASTRUCTURE REQUIRED  (not in codebase yet)
+================================================================================
+
+Component           Purpose                           Estimated Setup Time
+-------------------  --------------------------------  ----------------------
+Nginx + TLS          HTTPS termination                  1 day
+PostgreSQL 15        Audit log, cases, feedback         1 day (install only)
+Redis 7              Customer history cache             0.5 day
+Kafka + Zookeeper    Real-time transaction stream       2 days
+MLflow server        Experiment tracking                1 day
+Prometheus           Metrics collection                 1 day
+Grafana              Dashboard and alerting             2 days
+Vault/Secrets Mgr    Credential management              1 day
+Model registry       XGBoost/AE version control        3 days
+-------------------  --------------------------------  ----------------------
+Total                                                  ~12 days setup
+
+
+================================================================================
+SUMMARY VERDICT
+================================================================================
+
+The ML design is industry-grade. The model architecture, training pipeline,
+calibration, and Bangladesh Bank rule coverage are all solid and would pass
+a technical audit from a data science perspective.
+
+The production infrastructure gaps are what prevent bank deployment:
+  - Authentication (RED-1): any API is a security risk without it
+  - Credential management (RED-2): never deploy with hardcoded passwords
+  - Feature consistency (RED-3, RED-6): model must see same features at
+    serving as it saw during training
+  - Audit logging (RED-7): regulatory requirement, not optional
+
+Realistic timeline to production-ready:
+  With a 2-person team:  8-10 weeks
+  With a 5-person team:  3-4 weeks
+  Solo developer:        12-16 weeks
+
+================================================================================
+END OF AUDIT
+================================================================================
